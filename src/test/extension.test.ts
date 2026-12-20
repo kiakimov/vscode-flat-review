@@ -238,6 +238,8 @@ suite('extension', function () {
 		assert.strictEqual((await vscode.workspace.fs.stat(folder)).type, vscode.FileType.Directory);
 		assert.deepStrictEqual(await vscode.workspace.fs.readDirectory(folder), [['test_app.txt', vscode.FileType.File]]);
 		assert.strictEqual((await vscode.workspace.fs.stat(uri)).type, vscode.FileType.File);
+		// Another path with the same query names nothing.
+		await assert.rejects(Promise.resolve(vscode.workspace.fs.stat(uri.with({ path: '/tests/other.txt' }))), /EntryNotFound/);
 	});
 
 	test('serves the bytes of a revision as they are, so VS Code decodes them as it does the working file', async () => {
@@ -248,6 +250,23 @@ suite('extension', function () {
 			assert.deepStrictEqual(await vscode.workspace.fs.readFile(contentUri(superproject, 'index', 'encoded.bin', 'staged')), bytes);
 		} finally {
 			run(superproject, 'rm', '-q', '-f', 'encoded.bin');
+		}
+	});
+
+	test('reloads an open index side after a staged change that keeps the size', async () => {
+		const appPath = join(superproject, 'app.txt');
+		const index = await vscode.workspace.openTextDocument(contentUri(superproject, 'index', 'app.txt', 'unstaged'));
+		assert.strictEqual(index.getText(), 'alpha\nbeta\n');
+		write(appPath, 'alpha\nBETA\n');
+		run(superproject, 'add', 'app.txt');
+		try {
+			await api.model.refresh();
+			await waitFor(() => index.getText() === 'alpha\nBETA\n', 'the index side shows the staged content of the same size');
+		} finally {
+			run(superproject, 'reset', '-q', '--', 'app.txt');
+			write(appPath, 'alpha\nbeta changed\ngamma\n');
+			await api.model.refresh();
+			await waitFor(() => index.getText() === 'alpha\nbeta\n', 'the index side shows the index again');
 		}
 	});
 

@@ -1,6 +1,6 @@
 import { lstat, readFile, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { git } from './git';
+import { GitError, runGitBytes } from './git';
 import { ChangedFile, Layer } from './types';
 
 /** Side of a diff: `old` is HEAD or the index, `new` is the index or the working tree. */
@@ -173,8 +173,16 @@ export interface LayerDiff {
 	snapshot: string;
 }
 
-/** Reads the diff of one layer of a file. */
-export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: Layer): Promise<LayerDiff> {
+/** Turns the bytes of a file or of its diff into text, in the encoding the editor uses for the file. */
+export type Decode = (bytes: Uint8Array) => PromiseLike<string>;
+
+const decodeUtf8: Decode = (bytes) => Promise.resolve(Buffer.from(bytes).toString('utf8'));
+
+/**
+ * Reads the diff of one layer of a file. The patch and a new file are decoded as the editor decodes the file, so a
+ * quote of a file in another encoding than UTF-8 shows the text the reviewer saw.
+ */
+export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: Layer, decode: Decode = decodeUtf8): Promise<LayerDiff> {
 	const change = layer === 'staged' ? file.staged : file.unstaged;
 	if (!change) {
 		return { hunks: [], snapshot: '' };
@@ -190,7 +198,7 @@ export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: 
 			if (change.binary || !stat) {
 				return { hunks: [], snapshot: `file ${stat?.size} ${stat?.mtimeMs}` };
 			}
-			const text = await readFile(path, 'utf8');
+			const text = await decode(await readFile(path));
 			return { hunks: addedFileHunks(text), snapshot: text };
 		}
 	}
@@ -200,7 +208,11 @@ export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: 
 			? ['diff', '--cached', '-M', ...flags, '--', ...(change.oldPath ? [change.oldPath, file.path] : [file.path])]
 			: ['diff', ...flags, '--', file.path];
 	// A path such as `a*.txt` is a file name, not a pattern that also matches other files.
-	const patch = await git(repoPath, '--literal-pathspecs', ...args);
+	const result = await runGitBytes(repoPath, ['--literal-pathspecs', ...args]);
+	if (result.code !== 0) {
+		throw new GitError(result.stderr.trim() || `git diff exited with ${result.code}`);
+	}
+	const patch = await decode(result.stdout);
 	const lineDiff = !change.binary && !file.conflicted && !file.submodule;
 	return { hunks: lineDiff ? parseHunks(patch) : [], snapshot: patch };
 }

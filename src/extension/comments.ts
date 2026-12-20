@@ -16,6 +16,19 @@ interface CommentTarget {
 	side: DiffSide;
 }
 
+/**
+ * The file, diff and side a comment belongs to, found again in the model after each refresh. The URI of a thread may
+ * not name the file: a comment on a submodule's commit is on the submodule's folder, which is a repository itself.
+ */
+interface TargetKey {
+	repo: string;
+	path: string;
+	layer: Layer;
+	side: DiffSide;
+}
+
+const keyOf = ({ ref, layer, side }: CommentTarget): TargetKey => ({ repo: ref.repo.repo.path, path: ref.file.path, layer, side });
+
 /** A comment on the whole file is on the side the file still has: the old one for a deleted file. */
 const fileSide = (change: LayerChange): DiffSide => (change.status === 'deleted' ? 'old' : 'new');
 
@@ -37,6 +50,7 @@ export class ReviewComment implements vscode.Comment {
 		readonly thread: vscode.CommentThread,
 		/** The diff of the layer when the comment was made; another diff makes the comment outdated. */
 		readonly snapshot: string,
+		readonly target: TargetKey,
 	) {
 		this.body = input.comment;
 	}
@@ -176,23 +190,23 @@ export class ReviewComments implements vscode.Disposable {
 		const { modified } = diffSides(ref.repo.repo.path, file, layer);
 		const thread = this.controller.createCommentThread(modified, new vscode.Range(0, 0, 0, 0), []);
 		thread.range = undefined;
-		await this.add({ thread, text });
+		await this.add({ thread, text }, { ref, layer, side: fileSide(file[layer]!) });
 		if (!this.all().some((comment) => comment.thread === thread)) {
 			thread.dispose();
 		}
 	}
 
-	/** Makes the comment of a new thread and puts it in the chat draft. */
-	async add({ thread, text }: vscode.CommentReply): Promise<void> {
+	/** Makes the comment of a new thread and puts it in the chat draft; a thread of Comment on File knows its file. */
+	async add({ thread, text }: vscode.CommentReply, known?: CommentTarget): Promise<void> {
 		if (!text.trim()) {
 			return;
 		}
-		const target = this.target(thread.uri);
+		const target = known ?? this.target(thread.uri);
 		// A comment on the whole file needs no document: a binary file or a missing side has no text to open.
 		const [document, read] = target ? await Promise.all([thread.range ? vscode.workspace.openTextDocument(thread.uri) : undefined, this.currentDiff(target)]) : [];
 		// The file may have changed while its diff was read; the target and the diff are checked again after that.
-		const latest = this.target(thread.uri);
-		if (!target || !read || !latest || latest.layer !== target.layer || latest.ref.file.path !== target.ref.file.path || !this.isCurrent(latest, read.pending)) {
+		const latest = target && this.resolve(keyOf(target));
+		if (!target || !read || !latest || !this.isCurrent(latest, read.pending)) {
 			void vscode.window.showWarningMessage('Flat Review: this file is no longer part of a change. Open the diff again.');
 			return;
 		}
@@ -201,7 +215,7 @@ export class ReviewComments implements vscode.Disposable {
 		const base = { repository: ref.repo.repo.path, path, relativePath: vscode.workspace.asRelativePath(path), source: layer, comment: text };
 		if (!thread.range || !document) {
 			const input = { ...base, id: newId(), side: fileSide(ref.file[layer]!), lineRanges: [], excerpt: '' };
-			await this.start(input, thread, read.diff.snapshot, `${layerTitle(layer)} change, whole file`);
+			await this.start(input, thread, read.diff.snapshot, `${layerTitle(layer)} change, whole file`, keyOf(latest));
 			return;
 		}
 		const spans = hunkSpans(read.diff.hunks, side);
@@ -218,12 +232,12 @@ export class ReviewComments implements vscode.Disposable {
 		const lineAt = (line: number) => (line <= document.lineCount ? document.lineAt(line - 1).text : undefined);
 		const lineRanges = [{ startLine: span.start, endLine: span.end }];
 		const input = { ...base, id: newId(), side, lineRanges, excerpt: excerpt(read.diff.hunks, side, span, lineAt) };
-		await this.start(input, thread, read.diff.snapshot, `${layerTitle(layer)} change, ${side} side`);
+		await this.start(input, thread, read.diff.snapshot, `${layerTitle(layer)} change, ${side} side`, keyOf(latest));
 	}
 
 	/** Shows the comment as the only one of its thread and puts it in the chat draft. */
-	private start(input: ReviewCommentInput, thread: vscode.CommentThread, snapshot: string, label: string): Promise<void> {
-		const comment = new ReviewComment(input, thread, snapshot);
+	private start(input: ReviewCommentInput, thread: vscode.CommentThread, snapshot: string, label: string, target: TargetKey): Promise<void> {
+		const comment = new ReviewComment(input, thread, snapshot, target);
 		this.comments.set(input.id, comment);
 		thread.comments = [comment];
 		thread.canReply = false;
@@ -338,7 +352,9 @@ export class ReviewComments implements vscode.Disposable {
 		let diff = this.diffs.get(key);
 		if (!diff) {
 			const { ref, layer } = target;
-			diff = readLayerDiff(ref.repo.repo.path, ref.file, layer).catch((error: unknown) => {
+			// The patch is decoded as the editor decodes the working file, so quotes keep the text in other encodings.
+			const decode = (bytes: Uint8Array) => vscode.workspace.decode(bytes, { uri: vscode.Uri.file(join(ref.repo.repo.path, ref.file.path)) });
+			diff = readLayerDiff(ref.repo.repo.path, ref.file, layer, decode).catch((error: unknown) => {
 				this.log.warn(`Could not read the diff of ${ref.file.path}: ${messageOf(error)}`);
 				this.diffs.delete(key);
 				return undefined;
@@ -353,19 +369,30 @@ export class ReviewComments implements vscode.Disposable {
 		return this.diffs.get(this.diffKey(target)) === pending;
 	}
 
-	/** The diff as the model has it now; a refresh during the read makes it read the diff again. */
+	/**
+	 * The diff as the model has it now. A refresh during the read makes it find the file in the model again, as the
+	 * refresh may have changed it, for example an untracked file that was staged, and read the diff again.
+	 */
 	private async currentDiff(target: CommentTarget): Promise<{ diff: LayerDiff; pending: Promise<LayerDiff | undefined> } | undefined> {
-		for (let attempt = 0; attempt < 3; attempt++) {
-			const pending = this.diffOf(target);
+		let current: CommentTarget | undefined = target;
+		for (let attempt = 0; attempt < 3 && current; attempt++) {
+			const pending = this.diffOf(current);
 			const diff = await pending;
 			if (!diff) {
 				return undefined;
 			}
-			if (this.isCurrent(target, pending)) {
+			if (this.isCurrent(current, pending)) {
 				return { diff, pending };
 			}
+			current = this.resolve(keyOf(current));
 		}
 		return undefined;
+	}
+
+	/** The file of a comment in the model now, while it still has the comment's layer. */
+	private resolve({ repo, path, layer, side }: TargetKey): CommentTarget | undefined {
+		const ref = this.model.find(repo, path);
+		return ref?.file[layer] ? { ref, layer, side } : undefined;
 	}
 
 	/**
@@ -389,7 +416,7 @@ export class ReviewComments implements vscode.Disposable {
 				if (!repoPaths.has(repository) || this.model.changes.some((changes) => changes.repo.path === repository && changes.error)) {
 					return;
 				}
-				const target = this.target(comment.thread.uri);
+				const target = this.resolve(comment.target);
 				const read = target && (await this.currentDiff(target));
 				if (target && !read) {
 					return;

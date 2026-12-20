@@ -17,6 +17,8 @@ export interface ContentQuery {
 	 * so a review comment on the index knows its diff and side.
 	 */
 	layer: Layer;
+	/** The URI path, kept so a later change of the workspace folders does not change what the URI names. */
+	shown: string;
 }
 
 /**
@@ -24,8 +26,8 @@ export interface ContentQuery {
  * the working file: breadcrumbs, labels and the language follow it. Git reads the repository and path in the query.
  */
 export function contentUri(repoPath: string, revision: Revision, path: string, layer: Layer): vscode.Uri {
-	const query: ContentQuery = { repo: repoPath, revision, path, layer };
-	return vscode.Uri.from({ scheme: CONTENT_SCHEME, path: displayPath(query), query: JSON.stringify(query) });
+	const query: ContentQuery = { repo: repoPath, revision, path, layer, shown: displayPath(repoPath, path) };
+	return vscode.Uri.from({ scheme: CONTENT_SCHEME, path: query.shown, query: JSON.stringify(query) });
 }
 
 /** The query of a content URI. */
@@ -34,7 +36,7 @@ export function contentQuery(uri: vscode.Uri): ContentQuery {
 }
 
 /** The path of a revision file relative to the workspace, or its absolute path outside of it, always with `/`. */
-function displayPath({ repo, path }: ContentQuery): string {
+function displayPath(repo: string, path: string): string {
 	const shown = vscode.workspace.asRelativePath(join(repo, path)).split(sep).join('/');
 	return shown.startsWith('/') ? shown : `/${shown}`;
 }
@@ -63,8 +65,10 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 	 * refresh moves it forward; a staged change can keep the size.
 	 */
 	private mtime = Date.now();
-	/** Content that `stat` read for the `readFile` that follows it; a refresh drops it. */
-	private readonly contents = new Map<string, Promise<Uint8Array>>();
+	/** Counts the refreshes; a read that a refresh overtook reads again, as Git may have read the old index. */
+	private generation = 0;
+	/** Files read since the last refresh, also those whose document is still opening and not yet listed as open. */
+	private readonly served = new Map<string, vscode.Uri>();
 
 	watch(): vscode.Disposable {
 		return new vscode.Disposable(() => undefined);
@@ -72,29 +76,28 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 
 	async stat(uri: vscode.Uri): Promise<vscode.FileStat> {
 		const query = queryOf(uri);
-		if (isFolderOf(uri, query)) {
+		if (kindOf(uri, query) === 'folder') {
 			return { type: vscode.FileType.Directory, ctime: 0, mtime: this.mtime, size: 0 };
 		}
-		const content = await this.content(uri, query);
-		return { type: vscode.FileType.File, ctime: 0, mtime: this.mtime, size: content.byteLength };
+		const { value: size, mtime } = await this.readConsistently(() => revisionSize(query));
+		return { type: vscode.FileType.File, ctime: 0, mtime, size };
 	}
 
-	readFile(uri: vscode.Uri): Promise<Uint8Array> {
+	async readFile(uri: vscode.Uri): Promise<Uint8Array> {
 		const query = queryOf(uri);
-		if (isFolderOf(uri, query)) {
+		if (kindOf(uri, query) === 'folder') {
 			throw vscode.FileSystemError.FileIsADirectory(uri);
 		}
-		const content = this.content(uri, query);
-		this.contents.delete(uri.toString());
-		return content;
+		this.served.set(uri.toString(), uri);
+		return (await this.readConsistently(() => readRevision(query))).value;
 	}
 
 	readDirectory(uri: vscode.Uri): [string, vscode.FileType][] {
 		const query = queryOf(uri);
-		if (!isFolderOf(uri, query)) {
+		if (kindOf(uri, query) !== 'folder') {
 			throw vscode.FileSystemError.FileNotADirectory(uri);
 		}
-		const rest = displayPath(query).slice(uri.path.endsWith('/') ? uri.path.length : uri.path.length + 1);
+		const rest = query.shown.slice(uri.path.endsWith('/') ? uri.path.length : uri.path.length + 1);
 		const [name] = rest.split('/');
 		return [[name, rest.includes('/') ? vscode.FileType.Directory : vscode.FileType.File]];
 	}
@@ -115,28 +118,33 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 		throw vscode.FileSystemError.NoPermissions('HEAD and the index are read-only here.');
 	}
 
-	/** Reloads the open revision documents of the repositories that were read again, because staging changes the index. */
+	/** Reloads the revision files of the repositories that were read again, because staging changes the index. */
 	refreshOpenDocuments(repoPaths: ReadonlySet<string>): void {
 		// Two refreshes in one millisecond must still change the time.
 		this.mtime = Math.max(Date.now(), this.mtime + 1);
-		this.contents.clear();
-		const changes = vscode.workspace.textDocuments
-			.filter((document) => document.uri.scheme === CONTENT_SCHEME && repoPaths.has(contentQuery(document.uri).repo))
-			.map((document) => ({ type: vscode.FileChangeType.Changed, uri: document.uri }));
-		if (changes.length > 0) {
-			this.changed.fire(changes);
+		this.generation++;
+		const open = new Map(vscode.workspace.textDocuments.filter((document) => document.uri.scheme === CONTENT_SCHEME).map((document) => [document.uri.toString(), document.uri]));
+		const changed = [...new Map([...this.served, ...open]).values()].filter((uri) => repoPaths.has(contentQuery(uri).repo));
+		// A closed file needs no more events; a read that is still running adds its file again.
+		for (const key of this.served.keys()) {
+			if (!open.has(key)) {
+				this.served.delete(key);
+			}
+		}
+		if (changed.length > 0) {
+			this.changed.fire(changed.map((uri) => ({ type: vscode.FileChangeType.Changed, uri })));
 		}
 	}
 
-	private content(uri: vscode.Uri, query: ContentQuery): Promise<Uint8Array> {
-		const key = uri.toString();
-		let content = this.contents.get(key);
-		if (!content) {
-			content = readRevision(query);
-			this.contents.set(key, content);
-			content.catch(() => this.contents.delete(key));
+	/** Reads with the time of the state it read: a refresh during the read makes it read again, at most twice. */
+	private async readConsistently<T>(read: () => Promise<T>): Promise<{ value: T; mtime: number }> {
+		for (let attempt = 0; ; attempt++) {
+			const { generation, mtime } = this;
+			const value = await read();
+			if (generation === this.generation || attempt === 2) {
+				return { value, mtime };
+			}
 		}
-		return content;
 	}
 
 	dispose(): void {
@@ -144,23 +152,50 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 	}
 }
 
-/** Whether the URI is a folder of the revision file's path rather than the file itself. */
-function isFolderOf(uri: vscode.Uri, query: ContentQuery): boolean {
-	const folder = uri.path.endsWith('/') ? uri.path : `${uri.path}/`;
-	return displayPath(query).startsWith(folder);
+/** Whether the URI names the revision file, a folder of its path, or nothing. */
+function kindOf(uri: vscode.Uri, query: ContentQuery): 'file' | 'folder' {
+	if (uri.path === query.shown) {
+		return 'file';
+	}
+	if (query.shown.startsWith(uri.path.endsWith('/') ? uri.path : `${uri.path}/`)) {
+		return 'folder';
+	}
+	throw vscode.FileSystemError.FileNotFound(uri);
+}
+
+/** The Git object of a revision file. */
+const objectOf = (query: ContentQuery): string => (query.revision === 'HEAD' ? `HEAD:${query.path}` : `:${query.path}`);
+
+async function revisionSize(query: ContentQuery): Promise<number> {
+	if (query.revision === 'empty') {
+		return 0;
+	}
+	const result = await runGitBytes(query.repo, ['cat-file', '-s', objectOf(query)]);
+	if (result.code !== 0) {
+		throw readError(query, result);
+	}
+	return Number(result.stdout.toString('utf8').trim());
 }
 
 async function readRevision(query: ContentQuery): Promise<Uint8Array> {
 	if (query.revision === 'empty') {
 		return new Uint8Array();
 	}
-	const object = query.revision === 'HEAD' ? `HEAD:${query.path}` : `:${query.path}`;
-	const result = await runGitBytes(query.repo, ['show', object]);
+	const result = await runGitBytes(query.repo, ['show', objectOf(query)]);
 	if (result.code !== 0) {
-		// An empty document would look like every line was added or deleted; the editor shows the error instead.
-		throw vscode.FileSystemError.FileNotFound(`Could not read ${query.path} from ${query.revision === 'HEAD' ? 'HEAD' : 'the index'}: ${result.stderr.trim()}`);
+		throw readError(query, result);
 	}
 	return new Uint8Array(result.stdout.buffer, result.stdout.byteOffset, result.stdout.byteLength);
+}
+
+/**
+ * Git that ran and failed did not find the revision; Git that could not run or gave too much output leaves the file
+ * unavailable for now, so VS Code does not treat it as deleted. An empty document would look like every line was added
+ * or deleted, so the editor shows the error instead.
+ */
+function readError(query: ContentQuery, result: { code: number; stderr: string }): vscode.FileSystemError {
+	const message = `Could not read ${query.path} from ${query.revision === 'HEAD' ? 'HEAD' : 'the index'}: ${result.stderr.trim()}`;
+	return result.code > 0 ? vscode.FileSystemError.FileNotFound(message) : vscode.FileSystemError.Unavailable(message);
 }
 
 /** The two sides of one layer of a file; a missing side marks an added or deleted file. */

@@ -18,16 +18,14 @@ export interface GitResult {
 
 /** Runs Git in a folder; a failing command resolves with its exit code instead of rejecting. */
 export function runGit(cwd: string, args: string[]): Promise<GitResult> {
-	return execGit(cwd, args).then(({ code, stdout, stderr }) => ({ code, stdout: stdout.toString('utf8'), stderr }));
+	return runGitBytes(cwd, args).then(({ code, stdout, stderr }) => ({ code, stdout: stdout.toString('utf8'), stderr }));
 }
 
-/** Like `runGit`, but keeps the output as bytes, so the reader decides the encoding of file content. */
+/**
+ * Runs Git and keeps its output as bytes, so the reader decides the encoding of file content. A failing command
+ * resolves with its exit code; Git that cannot start or an output over the limit gives the code -1.
+ */
 export function runGitBytes(cwd: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }> {
-	return execGit(cwd, args);
-}
-
-/** Runs Git and keeps its output as bytes; a failing command resolves with its exit code. */
-function execGit(cwd: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }> {
 	return new Promise((resolve) => {
 		const child = execFile(
 			gitBinary,

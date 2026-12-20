@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
@@ -364,6 +365,44 @@ suite('review comments', function () {
 			assert.deepStrictEqual(varro.removed, []);
 		} finally {
 			run(superproject, 'rm', '-q', '-f', 'image.bin');
+			await api.model.refresh();
+		}
+	});
+
+	test('comments on a new commit of a submodule, and keeps the comment over a refresh', async () => {
+		const library = join(superproject, 'libs', 'library');
+		run(library, 'commit', '-q', '--allow-empty', '-m', 'library: moved');
+		try {
+			await api.model.refresh();
+			api.comments.ask = { layer: async () => 'unstaged', text: async () => 'Why this commit?' };
+			await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'libs/library'));
+			assert.deepStrictEqual(
+				varro.added.map((input) => [input.relativePath, input.source, input.side, input.lineRanges]),
+				[['libs/library', 'unstaged', 'new', []]],
+			);
+			await api.model.refresh();
+			assert.strictEqual(api.comments.all().length, 1);
+		} finally {
+			run(library, 'reset', '-q', '--soft', 'HEAD~1');
+			await api.model.refresh();
+		}
+	});
+
+	test('quotes a file in another encoding than UTF-8 as the editor shows it', async () => {
+		const cyrillic = join(superproject, 'cp1251.txt');
+		const files = vscode.workspace.getConfiguration('files');
+		await files.update('encoding', 'windows1251', vscode.ConfigurationTarget.Workspace);
+		// "привет" and "пока" in Windows-1251.
+		writeFileSync(cyrillic, Uint8Array.from([0xef, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x0a]));
+		run(superproject, 'add', 'cp1251.txt');
+		writeFileSync(cyrillic, Uint8Array.from([0xef, 0xee, 0xea, 0xe0, 0x0a]));
+		try {
+			await api.model.refresh();
+			await comment(workingUri('cp1251.txt'), 1, 1, 'Cyrillic');
+			assert.strictEqual(varro.added[0].excerpt, '-привет\n+пока');
+		} finally {
+			run(superproject, 'rm', '-q', '-f', 'cp1251.txt');
+			await files.update('encoding', undefined, vscode.ConfigurationTarget.Workspace);
 			await api.model.refresh();
 		}
 	});
