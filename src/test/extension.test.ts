@@ -69,7 +69,7 @@ suite('extension', function () {
 			const staged = activeTextDiff();
 			assert.deepStrictEqual([staged?.original.scheme, staged?.modified.scheme], ['flat-review', 'flat-review']);
 			assert.deepStrictEqual([JSON.parse(staged!.original.query).revision, JSON.parse(staged!.modified.query).revision], ['HEAD', 'index']);
-			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'partial.txt (staged) — superproject');
+			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'partial.txt — staged');
 
 			await vscode.commands.executeCommand('flatReview.unstageFile', staged!.modified);
 			assert.match(status(), /^ M partial\.txt$/m);
@@ -95,7 +95,7 @@ suite('extension', function () {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
 		assert.strictEqual(activeTextDiff()?.modified.toString(), vscode.Uri.file(join(superproject, 'app.txt')).toString());
 		assert.strictEqual(JSON.parse(activeTextDiff()!.original.query).revision, 'index');
-		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt — superproject');
+		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt');
 	});
 
 	test('opens a partially staged file as two blocks, or one part at a time from the editor menu', async () => {
@@ -103,14 +103,14 @@ suite('extension', function () {
 		const revisions = () => [JSON.parse(activeTextDiff()!.original.query).revision, activeTextDiff()!.modified.scheme === 'file' ? 'file' : JSON.parse(activeTextDiff()!.modified.query).revision];
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
 		assert.strictEqual(activeTextDiff(), undefined);
-		assert.ok(label()?.startsWith('partial.txt — superproject'), label());
+		assert.ok(label()?.startsWith('partial.txt'), label());
 		try {
 			await vscode.commands.executeCommand('flatReview.showPartsOneAtATime');
 			assert.strictEqual(vscode.workspace.getConfiguration('flatReview').get('partiallyStagedView'), 'single');
-			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt — superproject', 'index', 'file']);
+			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt', 'index', 'file']);
 
 			await vscode.commands.executeCommand('flatReview.showStagedPart', activeTextDiff()!.modified);
-			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt (staged) — superproject', 'HEAD', 'index']);
+			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt — staged', 'HEAD', 'index']);
 			assert.strictEqual(openTabs().length, 1);
 
 			await vscode.commands.executeCommand('flatReview.showUnstagedPart', activeTextDiff()!.modified);
@@ -124,7 +124,7 @@ suite('extension', function () {
 
 			await vscode.commands.executeCommand('flatReview.showPartsTogether', activeTextDiff()!.modified);
 			assert.strictEqual(activeTextDiff(), undefined);
-			assert.ok(label()?.startsWith('partial.txt — superproject'), label());
+			assert.ok(label()?.startsWith('partial.txt'), label());
 			assert.strictEqual(openTabs().length, 1);
 		} finally {
 			await vscode.workspace.getConfiguration('flatReview').update('partiallyStagedView', undefined, vscode.ConfigurationTarget.Global);
@@ -170,7 +170,7 @@ suite('extension', function () {
 			await vscode.commands.executeCommand('flatReview.showStagedPart');
 			await vscode.commands.executeCommand('flatReview.unstageFile', activeTextDiff()!.modified);
 			assert.strictEqual(activeTextDiff()?.modified.scheme, 'file');
-			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'partial.txt — superproject');
+			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'partial.txt');
 			assert.strictEqual(openTabs().length, 1);
 		} finally {
 			await resetView();

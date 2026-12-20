@@ -165,7 +165,7 @@ export class ReviewTab implements vscode.Disposable {
 		const { original, modified } = diffSides(repo.repo.path, file, layer);
 		const sides = { original: original.toString(), modified: modified.toString() };
 		// The title depends on the layer only: VS Code keeps the title of a diff it reopens with the same sides.
-		const title = `${basename(file.path)}${layer === 'staged' ? ' (staged)' : ''} — ${repo.repo.name}`;
+		const title = `${basename(file.path)}${layer === 'staged' ? ' — staged' : ''}`;
 		await vscode.commands.executeCommand('vscode.diff', original, modified, title, { preview: false });
 		const tab = [...openTabs()].find(
 			(candidate) => candidate.input instanceof vscode.TabInputTextDiff && candidate.input.original.toString() === sides.original && candidate.input.modified.toString() === sides.modified,
@@ -179,7 +179,7 @@ export class ReviewTab implements vscode.Disposable {
 			const { original, modified } = layerSides(repo.repo.path, file, layer);
 			return [vscode.Uri.file(join(repo.repo.path, file.path)), original, modified];
 		});
-		const title = `${basename(file.path)} — ${repo.repo.name}`;
+		const title = basename(file.path);
 		await vscode.commands.executeCommand('vscode.changes', title, resources);
 		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
 		return active?.label.startsWith(title) ? { tab: active, sides: undefined } : undefined;
