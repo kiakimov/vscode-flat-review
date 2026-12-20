@@ -143,7 +143,8 @@ export class ChangesModel implements vscode.Disposable {
 				}
 				only = undefined;
 			}
-			const collected = await collectChanges(this.repos, { excludes: settings.excludes }, only);
+			// A new repository search, as the Refresh command does, also counts every untracked file again.
+			const collected = await collectChanges(this.repos, { excludes: settings.excludes, recount: rescan }, only);
 			if (!only) {
 				this.latest.clear();
 			}

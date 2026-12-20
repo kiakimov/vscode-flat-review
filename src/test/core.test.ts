@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
@@ -382,13 +382,14 @@ suite('core: staging', function () {
 		assert.deepStrictEqual([conflicted.conflicted, conflicted.unstaged?.status], [true, 'deleted']);
 	});
 
-	test('counts an untracked file again only after it changes', async () => {
+	test('counts an untracked file again after a write that keeps its size and time', async () => {
 		const path = join(repo, 'notes.txt');
-		write(path, 'a\n');
+		write(path, 'abc\n');
 		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 1);
-		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 1);
-		write(path, 'a\nb\nc\n');
-		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 3);
+		const { atime, mtime } = statSync(path);
+		write(path, 'a\nb\n');
+		utimesSync(path, atime, mtime);
+		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 2);
 	});
 
 	test('refuses to discard an untracked file', async () => {

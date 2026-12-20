@@ -30,9 +30,30 @@ export function contentUri(repoPath: string, revision: Revision, path: string, l
 	return vscode.Uri.from({ scheme: CONTENT_SCHEME, path: query.shown, query: JSON.stringify(query) });
 }
 
-/** The query of a content URI. */
-export function contentQuery(uri: vscode.Uri): ContentQuery {
-	return JSON.parse(uri.query) as ContentQuery;
+const REVISIONS: readonly string[] = ['HEAD', 'index', 'empty'];
+const LAYERS: readonly string[] = ['staged', 'unstaged'];
+
+/**
+ * The query of a content URI, or nothing for a query this extension did not make, such as one of a tab restored from
+ * an earlier version of Flat Review without some of the fields.
+ */
+export function contentQuery(uri: vscode.Uri): ContentQuery | undefined {
+	let query: Partial<Record<keyof ContentQuery, unknown>>;
+	try {
+		query = JSON.parse(uri.query) as typeof query;
+	} catch {
+		return undefined;
+	}
+	const { repo, revision, path, layer, shown } = query ?? {};
+	const valid =
+		typeof repo === 'string' &&
+		typeof path === 'string' &&
+		typeof shown === 'string' &&
+		typeof revision === 'string' &&
+		REVISIONS.includes(revision) &&
+		typeof layer === 'string' &&
+		LAYERS.includes(layer);
+	return valid ? (query as ContentQuery) : undefined;
 }
 
 /** The path of a revision file relative to the workspace, or its absolute path outside of it, always with `/`. */
@@ -43,17 +64,11 @@ function displayPath(repo: string, path: string): string {
 
 /** The query of a content URI, or a file-not-found error for a URI this file system did not make. */
 function queryOf(uri: vscode.Uri): ContentQuery {
-	let query: Partial<ContentQuery> | undefined;
-	try {
-		query = contentQuery(uri);
-	} catch {
-		query = undefined;
-	}
-	// A tab restored from an earlier version of Flat Review has a query without some of these fields.
-	if (typeof query?.repo !== 'string' || typeof query.path !== 'string' || typeof query.shown !== 'string' || !query.revision || !query.layer) {
+	const query = contentQuery(uri);
+	if (!query) {
 		throw vscode.FileSystemError.FileNotFound(uri);
 	}
-	return query as ContentQuery;
+	return query;
 }
 
 /**
@@ -75,6 +90,8 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 	private generation = 0;
 	/** Files read since the last refresh, also those whose document is still opening and not yet listed as open. */
 	private readonly served = new Map<string, vscode.Uri>();
+	/** How many reads of each file are running; a refresh keeps such a file among the served ones. */
+	private readonly reading = new Map<string, number>();
 
 	watch(): vscode.Disposable {
 		return new vscode.Disposable(() => undefined);
@@ -94,8 +111,19 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 		if (kindOf(uri, query) === 'folder') {
 			throw vscode.FileSystemError.FileIsADirectory(uri);
 		}
-		this.served.set(uri.toString(), uri);
-		return (await this.readConsistently(() => readRevision(query))).value;
+		const key = uri.toString();
+		this.served.set(key, uri);
+		this.reading.set(key, (this.reading.get(key) ?? 0) + 1);
+		try {
+			return (await this.readConsistently(() => readRevision(query))).value;
+		} finally {
+			const count = (this.reading.get(key) ?? 1) - 1;
+			if (count > 0) {
+				this.reading.set(key, count);
+			} else {
+				this.reading.delete(key);
+			}
+		}
 	}
 
 	readDirectory(uri: vscode.Uri): [string, vscode.FileType][] {
@@ -130,10 +158,10 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 		this.mtime = Math.max(Date.now(), this.mtime + 1);
 		this.generation++;
 		const open = new Map(vscode.workspace.textDocuments.filter((document) => document.uri.scheme === CONTENT_SCHEME).map((document) => [document.uri.toString(), document.uri]));
-		const changed = [...new Map([...this.served, ...open]).values()].filter((uri) => repoPaths.has(repoOf(uri) ?? ''));
-		// A closed file needs no more events; a read that is still running adds its file again.
+		const changed = [...new Map([...this.served, ...open]).values()].filter((uri) => repoPaths.has(contentQuery(uri)?.repo ?? ''));
+		// A closed file needs no more events; a file whose read is still running is not open yet and stays.
 		for (const key of this.served.keys()) {
-			if (!open.has(key)) {
+			if (!open.has(key) && !this.reading.has(key)) {
 				this.served.delete(key);
 			}
 		}
@@ -142,28 +170,31 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 		}
 	}
 
-	/** Reads with the time of the state it read: a refresh during the read makes it read again, at most twice. */
+	/**
+	 * Reads with the time of the state it read. A refresh during the read, also one during a failed read, makes it read
+	 * again: Git may have read the old index. A file that keeps changing is unavailable rather than shown out of date.
+	 */
 	private async readConsistently<T>(read: () => Promise<T>): Promise<{ value: T; mtime: number }> {
-		for (let attempt = 0; ; attempt++) {
+		for (let attempt = 0; attempt < 3; attempt++) {
 			const { generation, mtime } = this;
-			const value = await read();
-			if (generation === this.generation || attempt === 2) {
-				return { value, mtime };
+			let result: { value: T } | { error: unknown };
+			try {
+				result = { value: await read() };
+			} catch (error) {
+				result = { error };
+			}
+			if (generation === this.generation) {
+				if ('error' in result) {
+					throw result.error;
+				}
+				return { value: result.value, mtime };
 			}
 		}
+		throw vscode.FileSystemError.Unavailable('The index changed while Flat Review read it; open the diff again.');
 	}
 
 	dispose(): void {
 		this.changed.dispose();
-	}
-}
-
-/** The repository of a content URI, or nothing for a URI whose query cannot be read. */
-function repoOf(uri: vscode.Uri): string | undefined {
-	try {
-		return contentQuery(uri).repo;
-	} catch {
-		return undefined;
 	}
 }
 
@@ -203,14 +234,17 @@ async function readRevision(query: ContentQuery): Promise<Uint8Array> {
 	return new Uint8Array(result.stdout.buffer, result.stdout.byteOffset, result.stdout.byteLength);
 }
 
+/** What Git prints, in its English messages, when the revision has no such file or there is no commit yet. */
+const MISSING_OBJECT = /does not exist|exists on disk, but not in|invalid object name|not a valid object name|bad revision/i;
+
 /**
- * Git that ran and failed did not find the revision; Git that could not run or gave too much output leaves the file
- * unavailable for now, so VS Code does not treat it as deleted. An empty document would look like every line was added
- * or deleted, so the editor shows the error instead.
+ * A revision that does not have the file is not found. Any other failure, such as Git that could not run, too much
+ * output or a damaged repository, leaves the file unavailable for now, so VS Code does not treat it as deleted. An
+ * empty document would look like every line was added or deleted, so the editor shows the error instead.
  */
 function readError(query: ContentQuery, result: { code: number; stderr: string }): vscode.FileSystemError {
 	const message = `Could not read ${query.path} from ${query.revision === 'HEAD' ? 'HEAD' : 'the index'}: ${result.stderr.trim()}`;
-	return result.code > 0 ? vscode.FileSystemError.FileNotFound(message) : vscode.FileSystemError.Unavailable(message);
+	return result.code > 0 && MISSING_OBJECT.test(result.stderr) ? vscode.FileSystemError.FileNotFound(message) : vscode.FileSystemError.Unavailable(message);
 }
 
 /** The two sides of one layer of a file; a missing side marks an added or deleted file. */

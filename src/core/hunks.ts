@@ -175,7 +175,7 @@ export interface LayerDiff {
 	snapshot: string;
 }
 
-const hashOf = (text: string): string => createHash('sha1').update(text).digest('hex');
+const hashOf = (content: string | Uint8Array): string => createHash('sha1').update(content).digest('hex');
 
 /** Turns the bytes of a file or of its diff into text, in the encoding the editor uses for the file. */
 export type Decode = (bytes: Uint8Array) => PromiseLike<string>;
@@ -202,8 +202,8 @@ export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: 
 			if (change.binary || !stat) {
 				return { hunks: [], snapshot: hashOf(`file ${stat?.size} ${stat?.mtimeMs}`) };
 			}
-			const text = await decode(await readFile(path));
-			return { hunks: addedFileHunks(text), snapshot: hashOf(text) };
+			const bytes = await readFile(path);
+			return { hunks: addedFileHunks(await decode(bytes)), snapshot: hashOf(bytes) };
 		}
 	}
 	const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '-U3'];
@@ -216,7 +216,7 @@ export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: 
 	if (result.code !== 0) {
 		throw new GitError(result.stderr.trim() || `git diff exited with ${result.code}`);
 	}
-	const patch = await decode(result.stdout);
+	// Only a diff with lines to comment on is decoded; the snapshot is of the bytes Git printed.
 	const lineDiff = !change.binary && !file.conflicted && !file.submodule;
-	return { hunks: lineDiff ? parseHunks(patch) : [], snapshot: hashOf(patch) };
+	return { hunks: lineDiff ? parseHunks(await decode(result.stdout)) : [], snapshot: hashOf(result.stdout) };
 }

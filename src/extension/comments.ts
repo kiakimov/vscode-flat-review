@@ -75,6 +75,8 @@ export class ReviewComments implements vscode.Disposable {
 	private sinkSubscription: vscode.Disposable;
 	private readonly modelSubscription: vscode.Disposable;
 	private readonly extensionsSubscription: vscode.Disposable;
+	/** The check of the comments after the latest refresh. */
+	private updating: Promise<void> = Promise.resolve();
 	/** Asks for what a comment on the whole file needs; the extension tests answer instead of the user. */
 	ask = {
 		layer: async (path: string): Promise<Layer | undefined> => {
@@ -97,7 +99,9 @@ export class ReviewComments implements vscode.Disposable {
 		this.controller.options = { prompt: 'Comment for the agent', placeHolder: 'The comment goes to the Varro chat draft; it is not sent.' };
 		this.controller.commentingRangeProvider = this.rangeProvider;
 		this.sinkSubscription = sink.onDidChange(({ ids }) => ids.forEach((id) => this.forget(id)));
-		this.modelSubscription = model.onDidChange(({ repoPaths }) => void this.modelChanged(repoPaths));
+		this.modelSubscription = model.onDidChange(({ repoPaths }) => {
+			this.updating = this.modelChanged(repoPaths);
+		});
 		this.extensionsSubscription = vscode.extensions.onDidChange(() => this.updateContext());
 		this.updateContext();
 	}
@@ -121,8 +125,9 @@ export class ReviewComments implements vscode.Disposable {
 		return [...this.comments.values()];
 	}
 
-	/** Settles when every Varro call that was started for the comments has finished. */
+	/** Settles when the comments were checked after the latest refresh and every Varro call for them has finished. */
 	async idle(): Promise<void> {
+		await this.updating;
 		await Promise.all(this.all().map((comment) => comment.queue));
 	}
 
@@ -139,7 +144,7 @@ export class ReviewComments implements vscode.Disposable {
 			return undefined;
 		}
 		const query = contentQuery(uri);
-		if (!query.layer) {
+		if (!query) {
 			return undefined;
 		}
 		const { layer } = query;
@@ -354,11 +359,15 @@ export class ReviewComments implements vscode.Disposable {
 			const { ref, layer } = target;
 			// The patch is decoded as the editor decodes the working file, so quotes keep the text in other encodings.
 			const decode = (bytes: Uint8Array) => vscode.workspace.decode(bytes, { uri: vscode.Uri.file(join(ref.repo.repo.path, ref.file.path)) });
-			diff = readLayerDiff(ref.repo.repo.path, ref.file, layer, decode).catch((error: unknown) => {
+			const pending: Promise<LayerDiff | undefined> = readLayerDiff(ref.repo.repo.path, ref.file, layer, decode).catch((error: unknown) => {
 				this.log.warn(`Could not read the diff of ${ref.file.path}: ${messageOf(error)}`);
-				this.diffs.delete(key);
+				// A refresh may have started a newer read already; only this failed read leaves.
+				if (this.diffs.get(key) === pending) {
+					this.diffs.delete(key);
+				}
 				return undefined;
 			});
+			diff = pending;
 			this.diffs.set(key, diff);
 		}
 		return diff;
@@ -374,7 +383,8 @@ export class ReviewComments implements vscode.Disposable {
 	 * refresh may have changed it, for example an untracked file that was staged, and read the diff again.
 	 */
 	private async currentDiff(target: CommentTarget): Promise<{ diff: LayerDiff; pending: Promise<LayerDiff | undefined> } | undefined> {
-		let current: CommentTarget | undefined = target;
+		// The target may come from before a dialog or a refresh; the model has the file as it is now.
+		let current = this.resolve(keyOf(target));
 		for (let attempt = 0; attempt < 3 && current; attempt++) {
 			const pending = this.diffOf(current);
 			const diff = await pending;
@@ -413,7 +423,10 @@ export class ReviewComments implements vscode.Disposable {
 		await Promise.all(
 			this.all().map(async (comment) => {
 				const { repository, id } = comment.input;
-				if (!repoPaths.has(repository) || this.model.changes.some((changes) => changes.repo.path === repository && changes.error)) {
+				// A repository that was not read keeps its comments, unless it is no longer listed: then it has no
+				// changes or is gone, and so are the comments' diffs. A repository that could not be read keeps them.
+				const listed = this.model.changes.find((changes) => changes.repo.path === repository);
+				if ((listed && !repoPaths.has(repository)) || listed?.error) {
 					return;
 				}
 				const target = this.resolve(comment.target);

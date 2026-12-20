@@ -240,6 +240,9 @@ suite('extension', function () {
 		assert.strictEqual((await vscode.workspace.fs.stat(uri)).type, vscode.FileType.File);
 		// Another path with the same query names nothing.
 		await assert.rejects(Promise.resolve(vscode.workspace.fs.stat(uri.with({ path: '/tests/other.txt' }))), /EntryNotFound/);
+		// A query with a revision this extension does not make names nothing either.
+		const query = { ...JSON.parse(uri.query), revision: 'invalid' };
+		await assert.rejects(Promise.resolve(vscode.workspace.fs.stat(uri.with({ query: JSON.stringify(query) }))), /EntryNotFound/);
 	});
 
 	test('serves the bytes of a revision as they are, so VS Code decodes them as it does the working file', async () => {

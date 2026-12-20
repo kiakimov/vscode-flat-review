@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
@@ -369,8 +369,9 @@ suite('review comments', function () {
 		}
 	});
 
-	test('comments on a new commit of a submodule, and keeps the comment over a refresh', async () => {
+	test('comments on a new commit of a submodule, keeps the comment over a refresh, and drops it after another commit', async () => {
 		const library = join(superproject, 'libs', 'library');
+		const head = run(library, 'rev-parse', 'HEAD').trim();
 		run(library, 'commit', '-q', '--allow-empty', '-m', 'library: moved');
 		try {
 			await api.model.refresh();
@@ -381,9 +382,40 @@ suite('review comments', function () {
 				[['libs/library', 'unstaged', 'new', []]],
 			);
 			await api.model.refresh();
+			await api.comments.idle();
 			assert.strictEqual(api.comments.all().length, 1);
+
+			run(library, 'commit', '-q', '--allow-empty', '-m', 'library: moved again');
+			await api.model.refresh();
+			await api.comments.idle();
+			assert.strictEqual(api.comments.all().length, 0);
 		} finally {
-			run(library, 'reset', '-q', '--soft', 'HEAD~1');
+			run(library, 'reset', '-q', '--soft', head);
+			await api.model.refresh();
+		}
+	});
+
+	test('reads the diff of the file as it is when the comment is confirmed', async () => {
+		const path = join(superproject, 'fresh.txt');
+		write(path, 'a\nb\nc\nd\ne\nf\ng\nh\n');
+		try {
+			await api.model.refresh();
+			api.comments.ask = {
+				layer: async () => 'unstaged',
+				text: async () => {
+					// The file is staged and changed while the comment box is open.
+					run(superproject, 'add', 'fresh.txt');
+					write(path, 'a\nb\nc\nd\ne\nf\ng\nh\ni\n');
+					await api.model.refresh();
+					return 'Staged meanwhile';
+				},
+			};
+			await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'fresh.txt'));
+			assert.strictEqual(varro.added.length, 1);
+			assert.deepStrictEqual(await rangesOf(workingUri('fresh.txt')), [[6, 9]]);
+		} finally {
+			run(superproject, 'rm', '-q', '-f', '--cached', 'fresh.txt');
+			rmSync(path, { force: true });
 			await api.model.refresh();
 		}
 	});

@@ -272,7 +272,15 @@ export class ReviewTab implements vscode.Disposable {
 			return;
 		}
 		this.contextValues.set(key, json);
-		await vscode.commands.executeCommand('setContext', key, value);
+		try {
+			await vscode.commands.executeCommand('setContext', key, value);
+		} catch (error) {
+			// A value that did not reach VS Code is sent again next time, unless a newer value replaced it meanwhile.
+			if (this.contextValues.get(key) === json) {
+				this.contextValues.delete(key);
+			}
+			throw error;
+		}
 	}
 
 	dispose(): void {

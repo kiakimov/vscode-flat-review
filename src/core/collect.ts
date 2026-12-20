@@ -20,6 +20,8 @@ const STATUS_LETTERS: Record<string, FileStatus> = { A: 'added', C: 'added', D: 
 /** Settings that decide which changes are collected. */
 export interface CollectOptions {
 	excludes: string[];
+	/** Counts every untracked file again instead of reusing the counts of files that did not change. */
+	recount?: boolean;
 }
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -34,16 +36,15 @@ function countLines(content: Buffer): number {
 
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 
-/** A counted untracked file with the size and time it had then. */
+/** A counted untracked file with what identifies its state: a write or a change of its permissions moves `ctime`. */
 interface CountedFile {
-	size: number;
-	mtimeMs: number;
+	state: string;
 	change: LayerChange;
 }
 
 /**
  * The counted untracked files of each repository from its last collection. Every save reads its repository again,
- * and an untracked file whose size and time did not change is not read again.
+ * and an untracked file whose state did not change is not read again.
  */
 const untrackedCounts = new Map<string, Map<string, CountedFile>>();
 
@@ -63,15 +64,15 @@ async function untrackedChange(repoPath: string, path: string, previous: Map<str
 		if (!fileStat.isFile() || fileStat.size > UNTRACKED_SIZE_LIMIT) {
 			return { ...added, binary: true };
 		}
-		const { size, mtimeMs } = fileStat;
+		const state = `${fileStat.ino}:${fileStat.size}:${fileStat.mtimeMs}:${fileStat.ctimeMs}`;
 		const known = previous?.get(path);
-		if (known?.size === size && known.mtimeMs === mtimeMs) {
+		if (known?.state === state) {
 			counted.set(path, known);
 			return { ...known.change };
 		}
 		const content = await readFile(fullPath);
 		const change = content.subarray(0, BINARY_SNIFF_BYTES).includes(0) ? { ...added, binary: true } : { ...added, additions: countLines(content) };
-		counted.set(path, { size, mtimeMs, change });
+		counted.set(path, { state, change });
 		return { ...change };
 	} catch (error) {
 		return isMissing(error) ? added : { ...added, unreadable: true };
@@ -154,7 +155,7 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
 		}
 		changes.excludedCount = excluded.size;
 		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
-		const previous = untrackedCounts.get(repo.path);
+		const previous = options.recount ? undefined : untrackedCounts.get(repo.path);
 		const counted = new Map<string, CountedFile>();
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
 			file.unstaged = await untrackedChange(repo.path, file.path, previous, counted);
@@ -181,5 +182,14 @@ export async function collectChanges(repos: Repo[], options: CollectOptions, onl
 	// Git reports paths with `/` on every platform.
 	const submodulesOf = (repo: Repo): string[] => repos.filter((child) => child.parent === repo.path).map((child) => relative(repo.path, child.path).split(sep).join('/'));
 	const targets = only ? repos.filter((repo) => only.has(repo.path)) : repos;
+	if (!only) {
+		// A collection of every repository forgets the counts of repositories that are no longer listed.
+		const listed = new Set(repos.map((repo) => repo.path));
+		for (const repoPath of untrackedCounts.keys()) {
+			if (!listed.has(repoPath)) {
+				untrackedCounts.delete(repoPath);
+			}
+		}
+	}
 	return mapLimited(targets, PARALLEL_LIMIT, (repo) => collectRepoChanges(repo, submodulesOf(repo), options));
 }
