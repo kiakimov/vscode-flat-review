@@ -43,11 +43,17 @@ function displayPath(repo: string, path: string): string {
 
 /** The query of a content URI, or a file-not-found error for a URI this file system did not make. */
 function queryOf(uri: vscode.Uri): ContentQuery {
+	let query: Partial<ContentQuery> | undefined;
 	try {
-		return contentQuery(uri);
+		query = contentQuery(uri);
 	} catch {
+		query = undefined;
+	}
+	// A tab restored from an earlier version of Flat Review has a query without some of these fields.
+	if (typeof query?.repo !== 'string' || typeof query.path !== 'string' || typeof query.shown !== 'string' || !query.revision || !query.layer) {
 		throw vscode.FileSystemError.FileNotFound(uri);
 	}
+	return query as ContentQuery;
 }
 
 /**
@@ -124,7 +130,7 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 		this.mtime = Math.max(Date.now(), this.mtime + 1);
 		this.generation++;
 		const open = new Map(vscode.workspace.textDocuments.filter((document) => document.uri.scheme === CONTENT_SCHEME).map((document) => [document.uri.toString(), document.uri]));
-		const changed = [...new Map([...this.served, ...open]).values()].filter((uri) => repoPaths.has(contentQuery(uri).repo));
+		const changed = [...new Map([...this.served, ...open]).values()].filter((uri) => repoPaths.has(repoOf(uri) ?? ''));
 		// A closed file needs no more events; a read that is still running adds its file again.
 		for (const key of this.served.keys()) {
 			if (!open.has(key)) {
@@ -149,6 +155,15 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 
 	dispose(): void {
 		this.changed.dispose();
+	}
+}
+
+/** The repository of a content URI, or nothing for a URI whose query cannot be read. */
+function repoOf(uri: vscode.Uri): string | undefined {
+	try {
+		return contentQuery(uri).repo;
+	} catch {
+		return undefined;
 	}
 }
 

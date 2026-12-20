@@ -232,9 +232,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		const repoPaths = model.repoPathsFor(repository.rootUri.fsPath);
 		scheduleRefresh(repoPaths.length > 0 ? { repoPaths } : {});
 	};
-	const watchRepository = (repository: GitRepositoryApi) => repository.state.onDidChange(() => refreshRepository(repository));
+	/** One state listener per Git extension repository; a closed repository's listener is disposed. */
+	const repositoryListeners = new Map<string, vscode.Disposable>();
+	const watchRepository = (repository: GitRepositoryApi) => {
+		const root = repository.rootUri.toString();
+		repositoryListeners.get(root)?.dispose();
+		repositoryListeners.set(root, repository.state.onDidChange(() => refreshRepository(repository)));
+	};
+	const unwatchRepository = (repository: GitRepositoryApi) => {
+		const root = repository.rootUri.toString();
+		repositoryListeners.get(root)?.dispose();
+		repositoryListeners.delete(root);
+	};
 	context.subscriptions.push(
 		{ dispose: () => clearTimeout(refreshTimer) },
+		{ dispose: () => repositoryListeners.forEach((listener) => listener.dispose()) },
 		vscode.workspace.onDidSaveTextDocument((document) => refreshFiles([document.uri])),
 		vscode.workspace.onDidCreateFiles((event) => refreshFiles(event.files)),
 		vscode.workspace.onDidDeleteFiles((event) => refreshMovedFiles(event.files)),
@@ -258,18 +270,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		vscode.workspace.onDidChangeWorkspaceFolders(() => void model.refresh(true)),
 	);
 	if (git) {
-		for (const repository of git.repositories) {
-			context.subscriptions.push(watchRepository(repository));
-		}
+		git.repositories.forEach(watchRepository);
 		// A cloned repository or an initialized submodule appears in the Git extension first. At startup the Git
 		// extension also opens the repositories that are already listed; those are only read again.
 		context.subscriptions.push(
 			git.onDidOpenRepository((repository) => {
-				context.subscriptions.push(watchRepository(repository));
+				watchRepository(repository);
 				const root = repository.rootUri.fsPath;
 				scheduleRefresh(model.isRepoRoot(root) ? { repoPaths: model.repoPathsFor(root) } : { rescan: true });
 			}),
-			git.onDidCloseRepository(() => scheduleRefresh({ rescan: true })),
+			git.onDidCloseRepository((repository) => {
+				unwatchRepository(repository);
+				scheduleRefresh({ rescan: true });
+			}),
 		);
 	}
 

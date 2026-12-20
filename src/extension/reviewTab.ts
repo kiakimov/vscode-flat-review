@@ -42,6 +42,8 @@ export class ReviewTab implements vscode.Disposable {
 	private requested: FileRef | undefined;
 	private opening: Promise<void> | undefined;
 	private readonly subscriptions: vscode.Disposable[];
+	/** The context keys as last set, as JSON. */
+	private readonly contextValues = new Map<string, string>();
 
 	constructor(private readonly model: ChangesModel) {
 		this.subscriptions = [
@@ -246,18 +248,31 @@ export class ReviewTab implements vscode.Disposable {
 	private async updateContext(): Promise<void> {
 		const ref = this.currentRef();
 		const active = ref !== undefined && this.isActive();
-		await vscode.commands.executeCommand('setContext', 'flatReview.reviewTab', active);
-		await vscode.commands.executeCommand('setContext', 'flatReview.fileState', active ? fileState(ref.file) : '');
+		const modified = active && this.sides ? vscode.Uri.parse(this.sides.modified) : undefined;
 		// For a partially staged file the menu offers the other view: `blocks`, or the part shown on its own.
 		const shown = active && stageState(ref.file) === 'partial' ? this.shownLayers(ref.file) : [];
-		await vscode.commands.executeCommand('setContext', 'flatReview.partialView', shown.length === 2 ? 'blocks' : (shown[0] ?? ''));
-		// Editor actions can show in every editor group; the buttons are limited to the editor of the reviewed file.
-		await vscode.commands.executeCommand('setContext', 'flatReview.reviewPaths', active && this.sides ? [vscode.Uri.parse(this.sides.modified).fsPath] : []);
 		// A review without the working file on the right offers to open it: a diff that shows the index on the right, or
 		// the blocks of a partially staged file. A diff with the working file on the right has the Git extension's button.
-		const showsIndex = active && (this.sides === undefined || vscode.Uri.parse(this.sides.modified).scheme !== 'file');
+		const showsIndex = active && modified?.scheme !== 'file';
 		const stagedDeletion = ref?.file.staged?.status === 'deleted';
-		await vscode.commands.executeCommand('setContext', 'flatReview.canOpenWorkingFile', showsIndex && !stagedDeletion && hasWorkingFile(ref.file));
+		await Promise.all([
+			this.setContext('flatReview.reviewTab', active),
+			this.setContext('flatReview.fileState', active ? fileState(ref.file) : ''),
+			this.setContext('flatReview.partialView', shown.length === 2 ? 'blocks' : (shown[0] ?? '')),
+			// Editor actions can show in every editor group; the buttons are limited to the editor of the reviewed file.
+			this.setContext('flatReview.reviewPaths', modified ? [modified.fsPath] : []),
+			this.setContext('flatReview.canOpenWorkingFile', showsIndex && !stagedDeletion && hasWorkingFile(ref.file)),
+		]);
+	}
+
+	/** Sets a context key only when its value changes: tab events come often, and each call crosses to the window. */
+	private async setContext(key: string, value: unknown): Promise<void> {
+		const json = JSON.stringify(value);
+		if (this.contextValues.get(key) === json) {
+			return;
+		}
+		this.contextValues.set(key, json);
+		await vscode.commands.executeCommand('setContext', key, value);
 	}
 
 	dispose(): void {

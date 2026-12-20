@@ -382,6 +382,15 @@ suite('core: staging', function () {
 		assert.deepStrictEqual([conflicted.conflicted, conflicted.unstaged?.status], [true, 'deleted']);
 	});
 
+	test('counts an untracked file again only after it changes', async () => {
+		const path = join(repo, 'notes.txt');
+		write(path, 'a\n');
+		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 1);
+		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 1);
+		write(path, 'a\nb\nc\n');
+		assert.strictEqual(fileOf(await changesOf(), 'notes.txt').unstaged?.additions, 3);
+	});
+
 	test('refuses to discard an untracked file', async () => {
 		write(join(repo, 'new.txt'), 'new\n');
 		await assert.rejects(discardUnstaged(repo, fileOf(await changesOf(), 'new.txt')), StagingError);

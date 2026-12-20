@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lstat, readFile, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { GitError, runGitBytes } from './git';
@@ -167,11 +168,14 @@ export interface LayerDiff {
 	/** Hunks with lines to comment on; a binary file, a conflict, a submodule or a link has none. */
 	hunks: Hunk[];
 	/**
-	 * The diff as Git prints it with full object names, or the new file itself. It also changes for a change without
-	 * hunks, such as a new version of a binary file or another submodule commit.
+	 * A hash of the diff as Git prints it with full object names, or of the new file itself. It also changes for a
+	 * change without hunks, such as a new version of a binary file or another submodule commit. Comments keep only the
+	 * hash, not a copy of the diff.
 	 */
 	snapshot: string;
 }
+
+const hashOf = (text: string): string => createHash('sha1').update(text).digest('hex');
 
 /** Turns the bytes of a file or of its diff into text, in the encoding the editor uses for the file. */
 export type Decode = (bytes: Uint8Array) => PromiseLike<string>;
@@ -192,14 +196,14 @@ export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: 
 		const stat = await lstat(path).catch(() => undefined);
 		// Git diffs the target path of a link, while an editor shows the file the link points to.
 		if (stat?.isSymbolicLink()) {
-			return { hunks: [], snapshot: `link ${await readlink(path)}` };
+			return { hunks: [], snapshot: hashOf(`link ${await readlink(path)}`) };
 		}
 		if (file.untracked) {
 			if (change.binary || !stat) {
-				return { hunks: [], snapshot: `file ${stat?.size} ${stat?.mtimeMs}` };
+				return { hunks: [], snapshot: hashOf(`file ${stat?.size} ${stat?.mtimeMs}`) };
 			}
 			const text = await decode(await readFile(path));
-			return { hunks: addedFileHunks(text), snapshot: text };
+			return { hunks: addedFileHunks(text), snapshot: hashOf(text) };
 		}
 	}
 	const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '-U3'];
@@ -214,5 +218,5 @@ export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: 
 	}
 	const patch = await decode(result.stdout);
 	const lineDiff = !change.binary && !file.conflicted && !file.submodule;
-	return { hunks: lineDiff ? parseHunks(patch) : [], snapshot: patch };
+	return { hunks: lineDiff ? parseHunks(patch) : [], snapshot: hashOf(patch) };
 }

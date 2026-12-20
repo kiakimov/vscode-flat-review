@@ -34,12 +34,25 @@ function countLines(content: Buffer): number {
 
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 
+/** A counted untracked file with the size and time it had then. */
+interface CountedFile {
+	size: number;
+	mtimeMs: number;
+	change: LayerChange;
+}
+
+/**
+ * The counted untracked files of each repository from its last collection. Every save reads its repository again,
+ * and an untracked file whose size and time did not change is not read again.
+ */
+const untrackedCounts = new Map<string, Map<string, CountedFile>>();
+
 /**
  * Counts the lines of an untracked file as an addition, as `git diff --numstat` would, without starting a Git
  * process for every file. Large files and files with a NUL byte are binary; a symbolic link is its one-line target.
  * A file deleted since the status was read counts nothing; a file that cannot be read is marked unreadable.
  */
-async function untrackedChange(repoPath: string, path: string): Promise<LayerChange> {
+async function untrackedChange(repoPath: string, path: string, previous: Map<string, CountedFile> | undefined, counted: Map<string, CountedFile>): Promise<LayerChange> {
 	const added: LayerChange = { status: 'added', binary: false, additions: 0, deletions: 0 };
 	const fullPath = join(repoPath, path);
 	try {
@@ -50,8 +63,16 @@ async function untrackedChange(repoPath: string, path: string): Promise<LayerCha
 		if (!fileStat.isFile() || fileStat.size > UNTRACKED_SIZE_LIMIT) {
 			return { ...added, binary: true };
 		}
+		const { size, mtimeMs } = fileStat;
+		const known = previous?.get(path);
+		if (known?.size === size && known.mtimeMs === mtimeMs) {
+			counted.set(path, known);
+			return { ...known.change };
+		}
 		const content = await readFile(fullPath);
-		return content.subarray(0, BINARY_SNIFF_BYTES).includes(0) ? { ...added, binary: true } : { ...added, additions: countLines(content) };
+		const change = content.subarray(0, BINARY_SNIFF_BYTES).includes(0) ? { ...added, binary: true } : { ...added, additions: countLines(content) };
+		counted.set(path, { size, mtimeMs, change });
+		return { ...change };
 	} catch (error) {
 		return isMissing(error) ? added : { ...added, unreadable: true };
 	}
@@ -96,7 +117,12 @@ function changedFile(entries: StatusEntry[], staged: Map<string, PathChange>, un
 function groupByPath(entries: StatusEntry[]): StatusEntry[][] {
 	const groups = new Map<string, StatusEntry[]>();
 	for (const entry of entries) {
-		groups.set(entry.path, [...(groups.get(entry.path) ?? []), entry]);
+		const group = groups.get(entry.path);
+		if (group) {
+			group.push(entry);
+		} else {
+			groups.set(entry.path, [entry]);
+		}
 	}
 	return [...groups.values()];
 }
@@ -128,9 +154,12 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
 		}
 		changes.excludedCount = excluded.size;
 		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
+		const previous = untrackedCounts.get(repo.path);
+		const counted = new Map<string, CountedFile>();
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
-			file.unstaged = await untrackedChange(repo.path, file.path);
+			file.unstaged = await untrackedChange(repo.path, file.path, previous, counted);
 		});
+		untrackedCounts.set(repo.path, counted);
 		// A conflicted file can be deleted from the working tree before the conflict is resolved.
 		await mapLimited(files.filter((file) => file.conflicted), PARALLEL_LIMIT, async (file) => {
 			if (!(await lstat(join(repo.path, file.path)).catch(() => undefined))) {

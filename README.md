@@ -9,6 +9,10 @@ For a partially staged file, the editor's `...` menu switches between both parts
 In the second view the file opens in the regular diff editor, and the same menu shows the staged or the unstaged part.
 The choice is saved as the `flatReview.partiallyStagedView` setting (`blocks` or `single`, default `blocks`).
 
+The HEAD and index sides of a diff are read-only and have breadcrumbs with the file's path in the workspace.
+VS Code decodes them as it decodes the working file, so `files.encoding` applies to both sides, and a binary file
+shows as binary.
+
 ## Review comments
 
 Review comments go to the chat draft of [Varro](https://github.com/kiakimov/opencode-varro) (`koltyakov.varro`).
