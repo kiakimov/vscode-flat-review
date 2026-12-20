@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import { ChangedFile, Layer, stageState } from '../core/types';
-import { fileState } from './changesTree';
+import { fileState, hasWorkingFile } from './changesTree';
 import { diffSides, layerSides } from './content';
 import { ChangesModel, FileRef } from './model';
 import { readSettings } from './settings';
@@ -253,6 +253,9 @@ export class ReviewTab implements vscode.Disposable {
 		await vscode.commands.executeCommand('setContext', 'flatReview.partialView', shown.length === 2 ? 'blocks' : (shown[0] ?? ''));
 		// Editor actions can show in every editor group; the buttons are limited to the editor of the reviewed file.
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewPaths', active && this.sides ? [vscode.Uri.parse(this.sides.modified).fsPath] : []);
+		// A diff that shows the index on the right offers to open the working file, which can still be edited.
+		const showsIndex = active && this.sides !== undefined && vscode.Uri.parse(this.sides.modified).scheme !== 'file';
+		await vscode.commands.executeCommand('setContext', 'flatReview.canOpenWorkingFile', showsIndex && hasWorkingFile(ref.file));
 	}
 
 	dispose(): void {

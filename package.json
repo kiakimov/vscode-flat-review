@@ -76,6 +76,12 @@
         "icon": "$(diff-multiple)"
       },
       {
+        "command": "flatReview.openFile",
+        "title": "Open File",
+        "category": "Flat Review",
+        "icon": "$(go-to-file)"
+      },
+      {
         "command": "flatReview.stageFile",
         "title": "Stage File",
         "category": "Flat Review",
@@ -134,6 +140,11 @@
       ],
       "view/item/context": [
         {
+          "command": "flatReview.openFile",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\..*\\.openable/",
+          "group": "inline@0"
+        },
+        {
           "command": "flatReview.discardFile",
           "when": "view == flatReview.changes && viewItem =~ /^file\\.(unstaged|partial)/",
           "group": "inline@1"
@@ -142,6 +153,11 @@
           "command": "flatReview.openReview",
           "when": "view == flatReview.changes && viewItem =~ /^file\\./",
           "group": "1_open@1"
+        },
+        {
+          "command": "flatReview.openFile",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\..*\\.openable/",
+          "group": "1_open@2"
         },
         {
           "command": "flatReview.stageFile",
@@ -160,6 +176,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "flatReview.openFile",
+          "when": "flatReview.reviewTab && resourcePath in flatReview.reviewPaths && flatReview.canOpenWorkingFile",
+          "group": "navigation@-5"
+        },
         {
           "command": "flatReview.stageFile",
           "when": "flatReview.reviewTab && (resourcePath in flatReview.reviewPaths || activeEditor == multiDiffEditor) && flatReview.fileState =~ /^(submodule-)?(unstaged|partial)$/",
@@ -227,6 +248,10 @@
         },
         {
           "command": "flatReview.showUnstagedPart",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.openFile",
           "when": "false"
         }
       ]

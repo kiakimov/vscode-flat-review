@@ -84,6 +84,22 @@ suite('extension', function () {
 		assert.match(status(), /^ M app\.txt$/m);
 	});
 
+	test('opens the working copy of a staged file from its review and from the tree', async () => {
+		const workingFile = vscode.Uri.file(join(superproject, 'new-name.txt')).toString();
+		const activeText = () => {
+			const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+			return input instanceof vscode.TabInputText ? input.uri.toString() : undefined;
+		};
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'new-name.txt'));
+		assert.strictEqual(activeTextDiff()?.modified.scheme, 'flat-review');
+		await vscode.commands.executeCommand('flatReview.openFile', activeTextDiff()!.modified);
+		assert.strictEqual(activeText(), workingFile);
+
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		await vscode.commands.executeCommand('flatReview.openFile', fileNode('superproject', 'new-name.txt'));
+		assert.strictEqual(activeText(), workingFile);
+	});
+
 	test('shows a deleted file against an empty right side', async () => {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'remove.txt'));
 		const diff = activeTextDiff();

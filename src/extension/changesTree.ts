@@ -19,6 +19,12 @@ export type ChangesNode = RepoNode | FileNode;
 
 const STATUS_LETTERS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' } as const;
 
+/** Whether the file has a working copy to open: it is not deleted from the working tree and not a submodule folder. */
+export function hasWorkingFile(file: ChangedFile): boolean {
+	const deleted = (file.unstaged ?? file.staged)?.status === 'deleted';
+	return !deleted && !file.submodule;
+}
+
 /** Review state of a file as the menus see it in `viewItem` and `flatReview.fileState`. */
 export function fileState(file: ChangedFile): string {
 	if (file.conflicted) {
@@ -134,7 +140,7 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 		item.description = fileDescription(file);
 		item.tooltip = fileTooltip(file);
 		item.checkboxState = stageState(file) === 'staged' ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
-		item.contextValue = `file.${fileState(file)}${file.untracked ? '.untracked' : ''}`;
+		item.contextValue = `file.${fileState(file)}${file.untracked ? '.untracked' : ''}${hasWorkingFile(file) ? '.openable' : ''}`;
 		item.command = { command: 'flatReview.openReview', title: 'Open Changes', arguments: [node] };
 		return item;
 	}

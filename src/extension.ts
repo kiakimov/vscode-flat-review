@@ -125,7 +125,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		return ref ? action(ref) : undefined;
 	};
 
+	/** Opens the working copy, which a staged file's review shows only as its read-only index version. */
+	const openWorkingFile = ({ repo, file }: FileRef) =>
+		vscode.commands.executeCommand('vscode.open', vscode.Uri.file(join(repo.repo.path, file.path)), { preview: false });
+
 	register('flatReview.refresh', () => model.refresh(true));
+	register('flatReview.openFile', withTarget(openWorkingFile));
 	register('flatReview.openReview', withTarget((ref) => reviewTab.open(ref)));
 	register('flatReview.stageFile', withTarget(stage));
 	register('flatReview.unstageFile', withTarget(unstage));
