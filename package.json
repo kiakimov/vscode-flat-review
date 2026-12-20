@@ -85,13 +85,13 @@
         "command": "flatReview.stageFile",
         "title": "Stage File",
         "category": "Flat Review",
-        "icon": "$(add)"
+        "icon": "$(check)"
       },
       {
         "command": "flatReview.unstageFile",
         "title": "Unstage File",
         "category": "Flat Review",
-        "icon": "$(remove)"
+        "icon": "$(circle-slash)"
       },
       {
         "command": "flatReview.discardFile",
