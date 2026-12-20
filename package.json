@@ -226,8 +226,13 @@
         },
         {
           "command": "flatReview.openFile",
-          "when": "flatReview.reviewTab && resourceScheme == flat-review && resourcePath in flatReview.reviewPaths && flatReview.canOpenWorkingFile",
-          "group": "navigation@-5"
+          "group": "navigation@12",
+          "when": "flatReview.reviewTab && resourceScheme == flat-review && resourcePath in flatReview.reviewPaths && flatReview.canOpenWorkingFile"
+        },
+        {
+          "command": "flatReview.openFile",
+          "group": "navigation@3",
+          "when": "flatReview.reviewTab && activeEditor == multiDiffEditor && flatReview.canOpenWorkingFile"
         },
         {
           "command": "flatReview.stageFile",

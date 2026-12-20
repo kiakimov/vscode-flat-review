@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
-import { DiffSide, excerpt, Hunk, hunkSpans, readHunks } from '../core/hunks';
+import { DiffSide, excerpt, hunkSpans, LayerDiff, readLayerDiff } from '../core/hunks';
 import { Layer, LayerChange } from '../core/types';
-import { CONTENT_SCHEME, contentQuery } from './content';
+import { CONTENT_SCHEME, contentQuery, diffSides } from './content';
 import { ChangesModel, FileRef } from './model';
 import { ReviewCommentInput, ReviewCommentSink } from './varro';
 
@@ -55,12 +55,24 @@ export class ReviewComment implements vscode.Comment {
 export class ReviewComments implements vscode.Disposable {
 	readonly controller: vscode.CommentController;
 	private readonly comments = new Map<string, ReviewComment>();
-	/** Hunks of each file layer, or nothing when they could not be read; a refresh of a repository drops them. */
-	private readonly hunks = new Map<string, Promise<Hunk[] | undefined>>();
+	/** The diff of each file layer, or nothing when it could not be read; a refresh of a repository drops it. */
+	private readonly diffs = new Map<string, Promise<LayerDiff | undefined>>();
 	private readonly rangeProvider: vscode.CommentingRangeProvider = { provideCommentingRanges: (document) => this.commentingRanges(document) };
 	private sinkSubscription: vscode.Disposable;
 	private readonly modelSubscription: vscode.Disposable;
 	private readonly extensionsSubscription: vscode.Disposable;
+	/** Asks for what a comment on the whole file needs; the extension tests answer instead of the user. */
+	ask = {
+		layer: async (path: string): Promise<Layer | undefined> => {
+			const parts = [
+				{ label: 'Unstaged part', layer: 'unstaged' as const },
+				{ label: 'Staged part', layer: 'staged' as const },
+			];
+			return (await vscode.window.showQuickPick(parts, { placeHolder: `Which part of ${path} does the comment belong to?` }))?.layer;
+		},
+		text: (path: string): Thenable<string | undefined> =>
+			vscode.window.showInputBox({ prompt: `Comment on ${path} for the agent`, placeHolder: 'The comment goes to the Varro chat draft; it is not sent.' }),
+	};
 
 	constructor(
 		private readonly model: ChangesModel,
@@ -76,9 +88,10 @@ export class ReviewComments implements vscode.Disposable {
 		this.updateContext();
 	}
 
-	/** The Comment on File buttons show only when comments can go somewhere. */
+	/** Comments are offered only when they can go somewhere; the editors ask for their commenting ranges again. */
 	private updateContext(): void {
 		void vscode.commands.executeCommand('setContext', 'flatReview.canComment', this.sink.available());
+		this.controller.commentingRangeProvider = this.rangeProvider;
 	}
 
 	/** Replaces where the comments go; the extension tests use a fake instead of Varro. */
@@ -135,17 +148,38 @@ export class ReviewComments implements vscode.Disposable {
 	/** The hunks of a document's diff, with their context lines, take comments, and so does the whole file. */
 	async commentingRanges(document: vscode.TextDocument): Promise<vscode.CommentingRanges> {
 		const target = this.sink.available() ? this.target(document.uri) : undefined;
-		const hunks = target && (await this.currentHunks(target));
-		if (!target || !hunks) {
+		const read = target && (await this.currentDiff(target));
+		if (!target || !read) {
 			return { enableFileComments: false, ranges: [] };
 		}
-		// A range ends at the end of its last line: VS Code clips a selection to it, and a clipped end at the start of a
-		// line would leave that line out.
-		const lastLine = document.lineCount - 1;
-		const ranges = hunkSpans(hunks.hunks, target.side)
-			.filter((span) => span.start - 1 <= lastLine)
-			.map((span) => new vscode.Range(new vscode.Position(span.start - 1, 0), document.lineAt(Math.min(span.end - 1, lastLine)).range.end));
+		const ranges = hunkSpans(read.diff.hunks, target.side).map((span) => new vscode.Range(span.start - 1, 0, span.end - 1, 0));
 		return { enableFileComments: true, ranges };
+	}
+
+	/**
+	 * Makes a comment on the whole file from a tree row or the review tab. It asks for the text instead of opening the
+	 * comment box of an editor, because a binary file, a submodule or the missing side of a deleted file has no text
+	 * editor, and the active editor may show another file.
+	 */
+	async commentOnFile(ref: FileRef): Promise<void> {
+		if (!this.sink.available()) {
+			void vscode.window.showWarningMessage('Flat Review: review comments go to the Varro chat; install Varro first.');
+			return;
+		}
+		const { file } = ref;
+		const layer = file.staged && file.unstaged ? await this.ask.layer(file.path) : file.unstaged ? 'unstaged' : 'staged';
+		const text = layer && (await this.ask.text(file.path));
+		if (!layer || !text?.trim()) {
+			return;
+		}
+		// The thread is on the right side of the layer's diff, as a comment box at the top of the file would be.
+		const { modified } = diffSides(ref.repo.repo.path, file, layer);
+		const thread = this.controller.createCommentThread(modified, new vscode.Range(0, 0, 0, 0), []);
+		thread.range = undefined;
+		await this.add({ thread, text });
+		if (!this.all().some((comment) => comment.thread === thread)) {
+			thread.dispose();
+		}
 	}
 
 	/** Makes the comment of a new thread and puts it in the chat draft. */
@@ -154,34 +188,37 @@ export class ReviewComments implements vscode.Disposable {
 			return;
 		}
 		const target = this.target(thread.uri);
-		const [document, read] = target ? await Promise.all([vscode.workspace.openTextDocument(thread.uri), this.currentHunks(target)]) : [];
-		// The file may have changed while its diff was read; the target and the hunks are checked again after that.
+		// A comment on the whole file needs no document: a binary file or a missing side has no text to open.
+		const [document, read] = target ? await Promise.all([thread.range ? vscode.workspace.openTextDocument(thread.uri) : undefined, this.currentDiff(target)]) : [];
+		// The file may have changed while its diff was read; the target and the diff are checked again after that.
 		const latest = this.target(thread.uri);
-		if (!target || !document || !read || !latest || latest.layer !== target.layer || latest.ref.file.path !== target.ref.file.path || !this.isCurrent(latest, read.pending)) {
+		if (!target || !read || !latest || latest.layer !== target.layer || latest.ref.file.path !== target.ref.file.path || !this.isCurrent(latest, read.pending)) {
 			void vscode.window.showWarningMessage('Flat Review: this file is no longer part of a change. Open the diff again.');
 			return;
 		}
 		const { ref, layer, side } = latest;
 		const path = join(ref.repo.repo.path, ref.file.path);
 		const base = { repository: ref.repo.repo.path, path, relativePath: vscode.workspace.asRelativePath(path), source: layer, comment: text };
-		if (!thread.range) {
+		if (!thread.range || !document) {
 			const input = { ...base, id: newId(), side: fileSide(ref.file[layer]!), lineRanges: [], excerpt: '' };
-			await this.start(input, thread, JSON.stringify(read.hunks), `${layerTitle(layer)} change, whole file`);
+			await this.start(input, thread, read.diff.snapshot, `${layerTitle(layer)} change, whole file`);
 			return;
 		}
-		// A selection of whole lines ends at the start of the next line, which is not selected.
-		const { start, end } = thread.range;
-		const span = { start: start.line + 1, end: end.line + (end.character === 0 && end.line > start.line ? 0 : 1) };
-		const spans = hunkSpans(read.hunks, side);
+		const spans = hunkSpans(read.diff.hunks, side);
 		const inHunk = (line: number) => spans.some((hunk) => line >= hunk.start && line <= hunk.end);
+		// A selection of whole lines ends at the start of the next line, which is not selected. VS Code also clips a
+		// selection to the start of the last line of a hunk, so that line stays: it is usually an unchanged context line.
+		const { start, end } = thread.range;
+		const endsBeforeLine = end.character === 0 && end.line > start.line && !spans.some((hunk) => hunk.end === end.line + 1);
+		const span = { start: start.line + 1, end: end.line + (endsBeforeLine ? 0 : 1) };
 		if (span.end > document.lineCount || !inHunk(span.start) || !inHunk(span.end)) {
 			void vscode.window.showWarningMessage('Flat Review: comment the lines of a change; the selection starts or ends outside of it.');
 			return;
 		}
 		const lineAt = (line: number) => (line <= document.lineCount ? document.lineAt(line - 1).text : undefined);
 		const lineRanges = [{ startLine: span.start, endLine: span.end }];
-		const input = { ...base, id: newId(), side, lineRanges, excerpt: excerpt(read.hunks, side, span, lineAt) };
-		await this.start(input, thread, JSON.stringify(read.hunks), `${layerTitle(layer)} change, ${side} side`);
+		const input = { ...base, id: newId(), side, lineRanges, excerpt: excerpt(read.diff.hunks, side, span, lineAt) };
+		await this.start(input, thread, read.diff.snapshot, `${layerTitle(layer)} change, ${side} side`);
 	}
 
 	/** Shows the comment as the only one of its thread and puts it in the chat draft. */
@@ -292,53 +329,53 @@ export class ReviewComments implements vscode.Disposable {
 		}
 	}
 
-	private hunksKey({ ref, layer }: CommentTarget): string {
+	private diffKey({ ref, layer }: CommentTarget): string {
 		return JSON.stringify([ref.repo.repo.path, layer, ref.file.path]);
 	}
 
-	private hunksOf(target: CommentTarget): Promise<Hunk[] | undefined> {
-		const key = this.hunksKey(target);
-		let hunks = this.hunks.get(key);
-		if (!hunks) {
+	private diffOf(target: CommentTarget): Promise<LayerDiff | undefined> {
+		const key = this.diffKey(target);
+		let diff = this.diffs.get(key);
+		if (!diff) {
 			const { ref, layer } = target;
-			hunks = readHunks(ref.repo.repo.path, ref.file, layer).catch((error: unknown) => {
+			diff = readLayerDiff(ref.repo.repo.path, ref.file, layer).catch((error: unknown) => {
 				this.log.warn(`Could not read the diff of ${ref.file.path}: ${messageOf(error)}`);
-				this.hunks.delete(key);
+				this.diffs.delete(key);
 				return undefined;
 			});
-			this.hunks.set(key, hunks);
+			this.diffs.set(key, diff);
 		}
-		return hunks;
+		return diff;
 	}
 
-	/** Whether no refresh dropped the hunks that a read gave, so they are still the diff of the model. */
-	private isCurrent(target: CommentTarget, pending: Promise<Hunk[] | undefined>): boolean {
-		return this.hunks.get(this.hunksKey(target)) === pending;
+	/** Whether no refresh dropped the diff that a read gave, so it is still the diff of the model. */
+	private isCurrent(target: CommentTarget, pending: Promise<LayerDiff | undefined>): boolean {
+		return this.diffs.get(this.diffKey(target)) === pending;
 	}
 
-	/** The hunks of the diff as the model has it now; a refresh during the read makes it read them again. */
-	private async currentHunks(target: CommentTarget): Promise<{ hunks: Hunk[]; pending: Promise<Hunk[] | undefined> } | undefined> {
+	/** The diff as the model has it now; a refresh during the read makes it read the diff again. */
+	private async currentDiff(target: CommentTarget): Promise<{ diff: LayerDiff; pending: Promise<LayerDiff | undefined> } | undefined> {
 		for (let attempt = 0; attempt < 3; attempt++) {
-			const pending = this.hunksOf(target);
-			const hunks = await pending;
-			if (!hunks) {
+			const pending = this.diffOf(target);
+			const diff = await pending;
+			if (!diff) {
 				return undefined;
 			}
 			if (this.isCurrent(target, pending)) {
-				return { hunks, pending };
+				return { diff, pending };
 			}
 		}
 		return undefined;
 	}
 
 	/**
-	 * Drops the hunks of the repositories read again, lets the editors ask for their commenting ranges again, and takes
+	 * Drops the diffs of the repositories read again, lets the editors ask for their commenting ranges again, and takes
 	 * the comments whose diff is gone or changed out of the diffs. A repository that could not be read keeps them.
 	 */
 	private async modelChanged(repoPaths: ReadonlySet<string>): Promise<void> {
-		for (const key of this.hunks.keys()) {
+		for (const key of this.diffs.keys()) {
 			if (repoPaths.has((JSON.parse(key) as string[])[0])) {
-				this.hunks.delete(key);
+				this.diffs.delete(key);
 			}
 		}
 		// Setting the provider again is how an extension tells VS Code that the ranges changed.
@@ -353,11 +390,11 @@ export class ReviewComments implements vscode.Disposable {
 					return;
 				}
 				const target = this.target(comment.thread.uri);
-				const hunks = target && (await this.currentHunks(target));
-				if (target && !hunks) {
+				const read = target && (await this.currentDiff(target));
+				if (target && !read) {
 					return;
 				}
-				if (this.comments.get(id) === comment && (!hunks || JSON.stringify(hunks.hunks) !== comment.snapshot)) {
+				if (this.comments.get(id) === comment && (!read || read.diff.snapshot !== comment.snapshot)) {
 					this.forget(id);
 				}
 			}),

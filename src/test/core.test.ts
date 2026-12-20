@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
 import { excludeMatcher } from '../core/exclude';
-import { addedFileHunks, excerpt, hunkSpans, parseHunks, readHunks } from '../core/hunks';
+import { addedFileHunks, excerpt, hunkSpans, parseHunks, readLayerDiff } from '../core/hunks';
 import { gitlinkPaths, parseRawNumstat } from '../core/patch';
 import { isWithin, toRepoPath } from '../core/paths';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
@@ -470,7 +470,7 @@ suite('core: review comment hunks', function () {
 		assert.strictEqual(excerpt(huge, 'new', { start: 1, end: 300_000 }, noLine).split('\n').length, 201);
 	});
 
-	test('readHunks reads the staged, unstaged and untracked diffs of a file', async () => {
+	test('readLayerDiff reads the staged, unstaged and untracked diffs of a file', async () => {
 		const base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-hunks-')));
 		try {
 			run(base, 'init', '-q', '-b', 'main');
@@ -483,7 +483,7 @@ suite('core: review comment hunks', function () {
 			run(base, 'mv', 'old.txt', 'new.txt');
 			write(join(base, 'new file.txt'), 'x\ny\n');
 			const changes = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
-			const lines = async (path: string, layer: Layer) => (await readHunks(base, fileOf(changes, path), layer)).flat().map((line) => `${line.marker}${line.text}`);
+			const lines = async (path: string, layer: Layer) => (await readLayerDiff(base, fileOf(changes, path), layer)).hunks.flat().map((line) => `${line.marker}${line.text}`);
 			assert.deepStrictEqual(await lines('a.txt', 'staged'), [' one', '-two', '+staged']);
 			assert.deepStrictEqual(await lines('a.txt', 'unstaged'), [' one', ' staged', '+unstaged']);
 			assert.deepStrictEqual(await lines('new file.txt', 'unstaged'), ['+x', '+y']);
@@ -494,12 +494,26 @@ suite('core: review comment hunks', function () {
 			write(join(base, 'abc.txt'), 'abc\n');
 			run(base, 'add', 'a*.txt', 'abc.txt');
 			const starred = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
-			assert.deepStrictEqual((await readHunks(base, fileOf(starred, 'a*.txt'), 'staged')).flat().map((line) => line.text), ['star']);
+			assert.deepStrictEqual((await readLayerDiff(base, fileOf(starred, 'a*.txt'), 'staged')).hunks.flat().map((line) => line.text), ['star']);
 
 			// Git diffs the target path of a link, while an editor shows the linked file.
 			symlinkSync('a.txt', join(base, 'link.txt'));
 			const linked = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
-			assert.deepStrictEqual(await readHunks(base, fileOf(linked, 'link.txt'), 'unstaged'), []);
+			assert.deepStrictEqual((await readLayerDiff(base, fileOf(linked, 'link.txt'), 'unstaged')).hunks, []);
+
+			// A new version of a binary file has no hunks but another snapshot.
+			write(join(base, 'image.bin'), 'a\0one');
+			run(base, 'add', 'image.bin');
+			const snapshotOf = async () => {
+				const binary = fileOf((await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0], 'image.bin');
+				return readLayerDiff(base, binary, 'staged');
+			};
+			const first = await snapshotOf();
+			write(join(base, 'image.bin'), 'a\0two');
+			run(base, 'add', 'image.bin');
+			const second = await snapshotOf();
+			assert.deepStrictEqual([first.hunks, second.hunks], [[], []]);
+			assert.notStrictEqual(first.snapshot, second.snapshot);
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}

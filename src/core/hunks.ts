@@ -1,4 +1,4 @@
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { git } from './git';
 import { ChangedFile, Layer } from './types';
@@ -162,27 +162,45 @@ class Quote {
 	}
 }
 
-/** Reads the hunks of one layer of a file; a binary file, a conflict or a submodule has none. */
-export async function readHunks(repoPath: string, file: ChangedFile, layer: Layer): Promise<Hunk[]> {
+/** The diff of one layer of a file: its hunks, and a snapshot that changes whenever the diff changes. */
+export interface LayerDiff {
+	/** Hunks with lines to comment on; a binary file, a conflict, a submodule or a link has none. */
+	hunks: Hunk[];
+	/**
+	 * The diff as Git prints it with full object names, or the new file itself. It also changes for a change without
+	 * hunks, such as a new version of a binary file or another submodule commit.
+	 */
+	snapshot: string;
+}
+
+/** Reads the diff of one layer of a file. */
+export async function readLayerDiff(repoPath: string, file: ChangedFile, layer: Layer): Promise<LayerDiff> {
 	const change = layer === 'staged' ? file.staged : file.unstaged;
-	if (!change || change.binary || file.conflicted || file.submodule) {
-		return [];
+	if (!change) {
+		return { hunks: [], snapshot: '' };
 	}
+	const path = join(repoPath, file.path);
 	if (layer === 'unstaged') {
+		const stat = await lstat(path).catch(() => undefined);
 		// Git diffs the target path of a link, while an editor shows the file the link points to.
-		const stat = await lstat(join(repoPath, file.path)).catch(() => undefined);
 		if (stat?.isSymbolicLink()) {
-			return [];
+			return { hunks: [], snapshot: `link ${await readlink(path)}` };
 		}
 		if (file.untracked) {
-			return addedFileHunks(await readFile(join(repoPath, file.path), 'utf8'));
+			if (change.binary || !stat) {
+				return { hunks: [], snapshot: `file ${stat?.size} ${stat?.mtimeMs}` };
+			}
+			const text = await readFile(path, 'utf8');
+			return { hunks: addedFileHunks(text), snapshot: text };
 		}
 	}
-	const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '-U3'];
+	const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '-U3'];
 	const args =
 		layer === 'staged'
 			? ['diff', '--cached', '-M', ...flags, '--', ...(change.oldPath ? [change.oldPath, file.path] : [file.path])]
 			: ['diff', ...flags, '--', file.path];
 	// A path such as `a*.txt` is a file name, not a pattern that also matches other files.
-	return parseHunks(await git(repoPath, '--literal-pathspecs', ...args));
+	const patch = await git(repoPath, '--literal-pathspecs', ...args);
+	const lineDiff = !change.binary && !file.conflicted && !file.submodule;
+	return { hunks: lineDiff ? parseHunks(patch) : [], snapshot: patch };
 }

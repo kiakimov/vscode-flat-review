@@ -253,8 +253,9 @@ export class ReviewTab implements vscode.Disposable {
 		await vscode.commands.executeCommand('setContext', 'flatReview.partialView', shown.length === 2 ? 'blocks' : (shown[0] ?? ''));
 		// Editor actions can show in every editor group; the buttons are limited to the editor of the reviewed file.
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewPaths', active && this.sides ? [vscode.Uri.parse(this.sides.modified).fsPath] : []);
-		// A diff that shows the index on the right offers to open the working file, which can still be edited.
-		const showsIndex = active && this.sides !== undefined && vscode.Uri.parse(this.sides.modified).scheme !== 'file';
+		// A review without the working file on the right offers to open it: a diff that shows the index on the right, or
+		// the blocks of a partially staged file. A diff with the working file on the right has the Git extension's button.
+		const showsIndex = active && (this.sides === undefined || vscode.Uri.parse(this.sides.modified).scheme !== 'file');
 		const stagedDeletion = ref?.file.staged?.status === 'deleted';
 		await vscode.commands.executeCommand('setContext', 'flatReview.canOpenWorkingFile', showsIndex && !stagedDeletion && hasWorkingFile(ref.file));
 	}

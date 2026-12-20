@@ -6,7 +6,7 @@ import type { ReviewComment } from '../extension/comments';
 import { diffSides } from '../extension/content';
 import type { AddReviewCommentsResult, ReviewCommentInput, ReviewCommentsChange, ReviewCommentSink } from '../extension/varro';
 import { run, write } from './gitFixture';
-import { activateExtension, waitFor } from './helpers';
+import { activateExtension, fileNode, waitFor } from './helpers';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 
@@ -76,8 +76,11 @@ suite('review comments', function () {
 		};
 	};
 
+	let ask: FlatReviewApi['comments']['ask'];
+
 	suiteSetup(async () => {
 		api = await activateExtension();
+		ask = api.comments.ask;
 	});
 
 	setup(() => {
@@ -86,6 +89,7 @@ suite('review comments', function () {
 	});
 
 	teardown(async () => {
+		api.comments.ask = ask;
 		varro.hold = undefined;
 		for (const made of api.comments.all()) {
 			await vscode.commands.executeCommand('flatReview.deleteComment', made);
@@ -104,7 +108,7 @@ suite('review comments', function () {
 		assert.deepStrictEqual(await rangesOf(unstaged.original), [[1, 3]]);
 		assert.deepStrictEqual(await rangesOf(workingUri('notes/日本語 file.txt')), [[1, 2]]);
 		assert.deepStrictEqual(await rangesOf(diffSides(superproject, fileRef('remove.txt').file, 'staged').original), [[1, 1]]);
-		// The empty side of a deleted file and a file without changes take no comments.
+		// The empty side of a deleted file takes only comments on the whole file; a file without changes takes none.
 		assert.deepStrictEqual(await rangesOf(diffSides(superproject, fileRef('remove.txt').file, 'staged').modified), []);
 		assert.deepStrictEqual(await rangesOf(workingUri('.gitmodules')), []);
 	});
@@ -284,10 +288,15 @@ suite('review comments', function () {
 		}
 	});
 
-	test('leaves out the line where a selection of whole lines ends', async () => {
-		const thread = api.comments.controller.createCommentThread(workingUri('app.txt'), new vscode.Range(0, 0, 2, 0), []);
-		await vscode.commands.executeCommand('flatReview.addComment', { thread, text: 'Two lines' });
-		assert.deepStrictEqual(varro.added.map((input) => input.lineRanges), [[{ startLine: 1, endLine: 2 }]]);
+	test('leaves out the line where a selection of whole lines ends, except the last line of a hunk', async () => {
+		const linesOf = async (end: number) => {
+			const thread = api.comments.controller.createCommentThread(workingUri('app.txt'), new vscode.Range(0, 0, end, 0), []);
+			await vscode.commands.executeCommand('flatReview.addComment', { thread, text: 'Lines' });
+			return varro.added.at(-1)?.lineRanges;
+		};
+		assert.deepStrictEqual(await linesOf(1), [{ startLine: 1, endLine: 1 }]);
+		// VS Code clips a selection past the hunk to the start of its last line.
+		assert.deepStrictEqual(await linesOf(2), [{ startLine: 1, endLine: 3 }]);
 	});
 
 	test('comments on the whole file, also on the empty side of a deleted file', async () => {
@@ -310,6 +319,48 @@ suite('review comments', function () {
 			await api.model.refresh();
 			const document = await vscode.workspace.openTextDocument(diffSides(superproject, fileRef('image.bin').file, 'staged').modified);
 			assert.deepStrictEqual(await api.comments.commentingRanges(document), { enableFileComments: true, ranges: [] });
+		} finally {
+			run(superproject, 'rm', '-q', '-f', 'image.bin');
+			await api.model.refresh();
+		}
+	});
+
+	test('Comment on File asks for the text and the part, and needs no editor', async () => {
+		api.comments.ask = { layer: async () => 'staged', text: async () => 'File comment' };
+		await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'remove.txt'));
+		await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'partial.txt'));
+		assert.deepStrictEqual(
+			varro.added.map((input) => [input.relativePath, input.source, input.side, input.lineRanges]),
+			[
+				['remove.txt', 'staged', 'old', []],
+				['partial.txt', 'staged', 'new', []],
+			],
+		);
+		assert.strictEqual(vscode.window.tabGroups.all.flatMap((group) => group.tabs).length, 0);
+
+		api.comments.ask = { layer: async () => 'unstaged', text: async () => undefined };
+		await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'app.txt'));
+		varro.installed = false;
+		api.comments.ask = { layer: async () => 'unstaged', text: async () => 'Without Varro' };
+		await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'app.txt'));
+		assert.strictEqual(varro.added.length, 2);
+		assert.strictEqual(api.comments.all().length, 2);
+	});
+
+	test('a comment on a binary file leaves the diff when a new version is staged', async () => {
+		const binary = join(superproject, 'image.bin');
+		write(binary, 'a\0one');
+		run(superproject, 'add', 'image.bin');
+		try {
+			await api.model.refresh();
+			api.comments.ask = { layer: async () => 'staged', text: async () => 'Old image' };
+			await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', 'image.bin'));
+			assert.strictEqual(api.comments.all().length, 1);
+			write(binary, 'a\0two');
+			run(superproject, 'add', 'image.bin');
+			await api.model.refresh();
+			await waitFor(() => api.comments.all().length === 0, 'the comment on the old version leaves');
+			assert.deepStrictEqual(varro.removed, []);
 		} finally {
 			run(superproject, 'rm', '-q', '-f', 'image.bin');
 			await api.model.refresh();

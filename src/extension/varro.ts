@@ -16,7 +16,7 @@ export interface ReviewCommentInput {
 	side: 'old' | 'new';
 	/** Diff the comment belongs to: unstaged (index to working tree) or staged (HEAD to index). */
 	source: 'unstaged' | 'staged';
-	/** 1-based inclusive line ranges on the given side. */
+	/** 1-based inclusive line ranges on the given side; an empty array makes a comment on the whole file. */
 	lineRanges: Array<{ startLine: number; endLine: number }>;
 	/** Commented diff lines with `+`, `-` or space markers. */
 	excerpt: string;
