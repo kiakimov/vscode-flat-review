@@ -161,6 +161,12 @@
         "command": "flatReview.cancelEditComment",
         "title": "Cancel",
         "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.toolbarGap",
+        "title": "Flat Review",
+        "icon": "$(blank)",
+        "enablement": "false"
       }
     ],
     "menus": {
@@ -268,6 +274,11 @@
           "command": "flatReview.showPartsTogether",
           "when": "flatReview.reviewTab && resourcePath in flatReview.reviewPaths && flatReview.partialView =~ /^(staged|unstaged)$/",
           "group": "1_flatReview@2"
+        },
+        {
+          "command": "flatReview.toolbarGap",
+          "group": "navigation@-1",
+          "when": "flatReview.reviewTab && (resourcePath in flatReview.reviewPaths || activeEditor == multiDiffEditor)"
         }
       ],
       "commandPalette": [
@@ -333,6 +344,10 @@
         },
         {
           "command": "flatReview.commentOnFile",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.toolbarGap",
           "when": "false"
         }
       ],
