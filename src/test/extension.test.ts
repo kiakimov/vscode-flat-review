@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { contentUri, GitContentProvider } from '../extension/content';
 import { run, write } from './gitFixture';
-import { activateExtension, activeTextDiff, filesOf, fileNode as nodeOf, openTabs, repoNames } from './helpers';
+import { activateExtension, activeTextDiff, filesOf, fileNode as nodeOf, openTabs, repoNames, waitFor } from './helpers';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 
@@ -107,7 +107,7 @@ suite('extension', function () {
 		try {
 			await vscode.commands.executeCommand('flatReview.showPartsOneAtATime');
 			assert.strictEqual(vscode.workspace.getConfiguration('flatReview').get('partiallyStagedView'), 'single');
-			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt (unstaged) — superproject', 'index', 'file']);
+			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt — superproject', 'index', 'file']);
 
 			await vscode.commands.executeCommand('flatReview.showStagedPart', activeTextDiff()!.modified);
 			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt (staged) — superproject', 'HEAD', 'index']);
@@ -128,6 +128,53 @@ suite('extension', function () {
 			assert.strictEqual(openTabs().length, 1);
 		} finally {
 			await vscode.workspace.getConfiguration('flatReview').update('partiallyStagedView', undefined, vscode.ConfigurationTarget.Global);
+		}
+	});
+
+	const viewConfig = () => vscode.workspace.getConfiguration('flatReview');
+	const resetView = async () => {
+		await viewConfig().update('partiallyStagedView', undefined, vscode.ConfigurationTarget.Global);
+		await viewConfig().update('partiallyStagedView', undefined, vscode.ConfigurationTarget.Workspace);
+	};
+
+	test('follows the view setting when it changes outside the menu', async () => {
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+		try {
+			await viewConfig().update('partiallyStagedView', 'single', vscode.ConfigurationTarget.Global);
+			await waitFor(() => activeTextDiff() !== undefined, 'the review shows one part');
+			await viewConfig().update('partiallyStagedView', 'blocks', vscode.ConfigurationTarget.Global);
+			await waitFor(() => activeTextDiff() === undefined, 'the review shows both parts');
+			assert.strictEqual(openTabs().length, 1);
+		} finally {
+			await resetView();
+		}
+	});
+
+	test('saves the view in the workspace when the workspace sets it', async () => {
+		await viewConfig().update('partiallyStagedView', 'blocks', vscode.ConfigurationTarget.Workspace);
+		try {
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+			await vscode.commands.executeCommand('flatReview.showPartsOneAtATime');
+			const inspected = viewConfig().inspect('partiallyStagedView');
+			assert.deepStrictEqual([inspected?.workspaceValue, inspected?.globalValue], ['single', undefined]);
+			assert.notStrictEqual(activeTextDiff(), undefined);
+		} finally {
+			await resetView();
+		}
+	});
+
+	test('shows the remaining part when the shown part of a file disappears', async () => {
+		await viewConfig().update('partiallyStagedView', 'single', vscode.ConfigurationTarget.Global);
+		try {
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+			await vscode.commands.executeCommand('flatReview.showStagedPart');
+			await vscode.commands.executeCommand('flatReview.unstageFile', activeTextDiff()!.modified);
+			assert.strictEqual(activeTextDiff()?.modified.scheme, 'file');
+			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'partial.txt — superproject');
+			assert.strictEqual(openTabs().length, 1);
+		} finally {
+			await resetView();
+			await restorePartial();
 		}
 	});
 

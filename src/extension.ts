@@ -130,9 +130,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.stageFile', withTarget(stage));
 	register('flatReview.unstageFile', withTarget(unstage));
 	register('flatReview.discardFile', withTarget(discard));
-	/** Saves the view in the user settings, so it stays for the next partially staged files, and shows it at once. */
+	/**
+	 * Saves the view so it stays for the next partially staged files, and shows it at once. A value set for the
+	 * workspace wins over the user settings, so the view is saved where it is set already.
+	 */
 	const setPartiallyStagedView = async (view: PartiallyStagedView) => {
-		await vscode.workspace.getConfiguration(SECTION).update(PARTIALLY_STAGED_VIEW, view, vscode.ConfigurationTarget.Global);
+		const config = vscode.workspace.getConfiguration(SECTION);
+		const target = config.inspect(PARTIALLY_STAGED_VIEW)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+		await config.update(PARTIALLY_STAGED_VIEW, view, target);
 		await reviewTab.viewChanged();
 		await reviewTab.idle();
 	};
@@ -155,6 +160,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	}));
 
 	let refreshTimer: NodeJS.Timeout | undefined;
+	let autoRefreshWasOn = readSettings().autoRefresh;
 	let queuedRescan = false;
 	/** Repositories waiting for the debounced refresh; `undefined` means all of them. */
 	let queuedRepos: Set<string> | undefined = new Set();
@@ -213,11 +219,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 			if (event.affectsConfiguration(`${SECTION}.${PARTIALLY_STAGED_VIEW}`)) {
 				void reviewTab.viewChanged();
 			}
-			if (!readSettings().autoRefresh) {
+			const { autoRefresh } = readSettings();
+			if (!autoRefresh) {
 				cancelScheduledRefresh();
 			}
-			// Only the settings that decide what is listed read the repositories again.
-			if (['scanDepth', 'scanExcludes', 'excludes'].some((key) => event.affectsConfiguration(`${SECTION}.${key}`))) {
+			// Turning automatic refresh on again catches up with what changed while it was off; besides that, only the
+			// settings that decide what is listed read the repositories again.
+			const caughtUp = autoRefresh && !autoRefreshWasOn;
+			autoRefreshWasOn = autoRefresh;
+			if (caughtUp || ['scanDepth', 'scanExcludes', 'excludes'].some((key) => event.affectsConfiguration(`${SECTION}.${key}`))) {
 				void model.refresh(true);
 			}
 		}),
