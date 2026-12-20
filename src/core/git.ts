@@ -18,18 +18,29 @@ export interface GitResult {
 
 /** Runs Git in a folder; a failing command resolves with its exit code instead of rejecting. */
 export function runGit(cwd: string, args: string[]): Promise<GitResult> {
+	return execGit(cwd, args).then(({ code, stdout, stderr }) => ({ code, stdout: stdout.toString('utf8'), stderr }));
+}
+
+/** Like `runGit`, but keeps the output as bytes, so the reader decides the encoding of file content. */
+export function runGitBytes(cwd: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+	return execGit(cwd, args);
+}
+
+/** Runs Git and keeps its output as bytes; a failing command resolves with its exit code. */
+function execGit(cwd: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }> {
 	return new Promise((resolve) => {
 		const child = execFile(
 			gitBinary,
 			['-c', 'core.quotepath=false', '-C', cwd, ...args],
-			{ maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } },
+			{ maxBuffer: MAX_OUTPUT_BYTES, encoding: 'buffer', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } },
 			(error, stdout, stderr) => {
+				const err = stderr.toString('utf8');
 				if (!error) {
-					resolve({ code: 0, stdout, stderr });
+					resolve({ code: 0, stdout, stderr: err });
 					return;
 				}
 				const exitCode = typeof error.code === 'number' ? error.code : -1;
-				resolve({ code: exitCode, stdout: stdout ?? '', stderr: stderr || error.message });
+				resolve({ code: exitCode, stdout: stdout ?? Buffer.alloc(0), stderr: err || error.message });
 			},
 		);
 		// Git reads standard input for some arguments, such as a file named `-`; an open pipe would make it wait forever.

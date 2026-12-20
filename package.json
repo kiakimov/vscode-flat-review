@@ -29,7 +29,8 @@
     "submodule"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onFileSystem:flat-review"
   ],
   "main": "./dist/extension.js",
   "capabilities": {
@@ -164,7 +165,7 @@
       },
       {
         "command": "flatReview.toolbarGap",
-        "title": "\u200b",
+        "title": "​",
         "icon": "$(blank)",
         "enablement": "false"
       }

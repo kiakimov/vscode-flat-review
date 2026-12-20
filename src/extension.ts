@@ -5,13 +5,16 @@ import { discardUnstaged, stageFile, unstageFile } from './core/staging';
 import { Layer, stageState } from './core/types';
 import { CHANGES_VIEW_ID, ChangesNode, ChangesTreeProvider, FileNode } from './extension/changesTree';
 import { ReviewComment, ReviewComments } from './extension/comments';
-import { CONTENT_SCHEME, GitContentProvider } from './extension/content';
+import { CONTENT_SCHEME, GitRevisionFileSystem } from './extension/content';
 import { ChangesModel, FileRef } from './extension/model';
 import { ReviewTab } from './extension/reviewTab';
 import { PARTIALLY_STAGED_VIEW, PartiallyStagedView, readSettings, SECTION } from './extension/settings';
 import { VarroSink } from './extension/varro';
 
 const AUTO_REFRESH_DELAY_MS = 1_000;
+
+/** Shown when a key is pressed in a HEAD or index side of a diff. */
+const READ_ONLY_MESSAGE = new vscode.MarkdownString('This is the HEAD or index version of the file. Use **Open File** to edit the working copy.');
 
 interface GitRepositoryApi {
 	rootUri: vscode.Uri;
@@ -51,10 +54,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	const log = vscode.window.createOutputChannel('Flat Review', { log: true });
 	const model = new ChangesModel(log);
 	const tree = new ChangesTreeProvider(model);
-	const content = new GitContentProvider();
+	const content = new GitRevisionFileSystem();
 	const reviewTab = new ReviewTab(model);
 	const view = vscode.window.createTreeView<ChangesNode>(CHANGES_VIEW_ID, { treeDataProvider: tree, manageCheckboxStateManually: true });
-	context.subscriptions.push(log, model, tree, content, reviewTab, view, vscode.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, content));
+	context.subscriptions.push(log, model, tree, content, reviewTab, view, vscode.workspace.registerFileSystemProvider(CONTENT_SCHEME, content, { isCaseSensitive: true, isReadonly: READ_ONLY_MESSAGE }));
 	const varro = new VarroSink();
 	const comments = new ReviewComments(model, varro, log);
 	context.subscriptions.push(varro, comments);

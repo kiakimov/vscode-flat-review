@@ -311,19 +311,20 @@ suite('review comments', function () {
 		assert.strictEqual(api.comments.all()[0]?.thread.label, 'Staged change, whole file');
 	});
 
-	test('offers only comments on the whole file for a binary file', async () => {
+	test('shows a binary revision as binary rather than as text, so it takes only comments on the whole file', async () => {
 		const binary = join(superproject, 'image.bin');
 		write(binary, 'a\0b\n');
 		run(superproject, 'add', 'image.bin');
 		try {
 			await api.model.refresh();
-			const document = await vscode.workspace.openTextDocument(diffSides(superproject, fileRef('image.bin').file, 'staged').modified);
-			assert.deepStrictEqual(await api.comments.commentingRanges(document), { enableFileComments: true, ranges: [] });
+			const index = diffSides(superproject, fileRef('image.bin').file, 'staged').modified;
+			await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(index)), /binary/);
 		} finally {
 			run(superproject, 'rm', '-q', '-f', 'image.bin');
 			await api.model.refresh();
 		}
 	});
+
 
 	test('Comment on File asks for the text and the part, and needs no editor', async () => {
 		api.comments.ask = { layer: async () => 'staged', text: async () => 'File comment' };

@@ -1,9 +1,9 @@
 import * as assert from 'assert';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
-import { contentUri, GitContentProvider } from '../extension/content';
+import { contentUri } from '../extension/content';
 import { run, write } from './gitFixture';
 import { activateExtension, activeTextDiff, filesOf, fileNode as nodeOf, openTabs, repoNames, waitFor } from './helpers';
 
@@ -228,9 +228,40 @@ suite('extension', function () {
 	});
 
 	test('reports a revision that cannot be read instead of showing an empty side', async () => {
-		const provider = new GitContentProvider();
-		await assert.rejects(Promise.resolve(provider.provideTextDocumentContent(contentUri(superproject, 'index', 'missing.txt', 'staged'))), /Could not read missing\.txt/);
-		provider.dispose();
+		await assert.rejects(Promise.resolve(vscode.workspace.fs.readFile(contentUri(superproject, 'index', 'missing.txt', 'staged'))), /Could not read missing\.txt/);
+	});
+
+	test('names a revision file by its path in the workspace, with folders for the breadcrumbs', async () => {
+		const uri = contentUri(superproject, 'index', 'tests/test_app.txt', 'unstaged');
+		assert.strictEqual(uri.path, '/tests/test_app.txt');
+		const folder = uri.with({ path: '/tests' });
+		assert.strictEqual((await vscode.workspace.fs.stat(folder)).type, vscode.FileType.Directory);
+		assert.deepStrictEqual(await vscode.workspace.fs.readDirectory(folder), [['test_app.txt', vscode.FileType.File]]);
+		assert.strictEqual((await vscode.workspace.fs.stat(uri)).type, vscode.FileType.File);
+	});
+
+	test('serves the bytes of a revision as they are, so VS Code decodes them as it does the working file', async () => {
+		const bytes = Uint8Array.from([0xc0, 0xe1, 0x00, 0x0a]);
+		writeFileSync(join(superproject, 'encoded.bin'), bytes);
+		run(superproject, 'add', 'encoded.bin');
+		try {
+			assert.deepStrictEqual(await vscode.workspace.fs.readFile(contentUri(superproject, 'index', 'encoded.bin', 'staged')), bytes);
+		} finally {
+			run(superproject, 'rm', '-q', '-f', 'encoded.bin');
+		}
+	});
+
+	test('reloads an open index side after the file is staged', async () => {
+		const index = await vscode.workspace.openTextDocument(contentUri(superproject, 'index', 'app.txt', 'unstaged'));
+		assert.strictEqual(index.getText(), 'alpha\nbeta\n');
+		run(superproject, 'add', 'app.txt');
+		try {
+			await api.model.refresh();
+			await waitFor(() => index.getText() === 'alpha\nbeta changed\ngamma\n', 'the index side shows the staged content');
+		} finally {
+			run(superproject, 'reset', '-q', '--', 'app.txt');
+			await api.model.refresh();
+		}
 	});
 
 	test('maps a file to its repository and the superprojects above it', () => {
