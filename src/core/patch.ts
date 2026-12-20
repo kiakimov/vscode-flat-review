@@ -49,6 +49,23 @@ function readNumstatRecords(fields: string[], start: number): NumstatEntry[] {
 	return entries;
 }
 
+const GITLINK_MODE = '160000';
+
+/** Paths whose raw record has a submodule commit on either side, initialized or not. */
+export function gitlinkPaths(output: string): Set<string> {
+	const fields = output.split('\0');
+	const paths = new Set<string>();
+	for (let index = 0; index < fields.length && fields[index].startsWith(':'); ) {
+		const [oldMode, newMode, , , status] = fields[index].slice(1).split(' ');
+		const pathCount = status?.startsWith('R') || status?.startsWith('C') ? 2 : 1;
+		if (oldMode === GITLINK_MODE || newMode === GITLINK_MODE) {
+			paths.add(fields[index + pathCount]);
+		}
+		index += 1 + pathCount;
+	}
+	return paths;
+}
+
 /** Parses `git diff --raw --numstat -z`: the raw records give the status, the numstat records the line counts. */
 export function parseRawNumstat(output: string): PathChange[] {
 	const fields = output.split('\0');

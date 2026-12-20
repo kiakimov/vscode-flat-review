@@ -178,7 +178,7 @@
       "editor/title": [
         {
           "command": "flatReview.openFile",
-          "when": "flatReview.reviewTab && resourcePath in flatReview.reviewPaths && flatReview.canOpenWorkingFile",
+          "when": "flatReview.reviewTab && resourceScheme == flat-review && resourcePath in flatReview.reviewPaths && flatReview.canOpenWorkingFile",
           "group": "navigation@-5"
         },
         {

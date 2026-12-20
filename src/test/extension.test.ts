@@ -100,6 +100,13 @@ suite('extension', function () {
 		assert.strictEqual(activeText(), workingFile);
 	});
 
+	test('offers Open File in the tree only for files with a working copy', () => {
+		const contextOf = (path: string) => (api.tree.getTreeItem(fileNode('superproject', path) as never).contextValue ?? '');
+		assert.match(contextOf('app.txt'), /\.openable/);
+		assert.match(contextOf('new-name.txt'), /\.openable/);
+		assert.doesNotMatch(contextOf('remove.txt'), /\.openable/);
+	});
+
 	test('shows a deleted file against an empty right side', async () => {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'remove.txt'));
 		const diff = activeTextDiff();
@@ -158,9 +165,12 @@ suite('extension', function () {
 		try {
 			await viewConfig().update('partiallyStagedView', 'single', vscode.ConfigurationTarget.Global);
 			await waitFor(() => activeTextDiff() !== undefined, 'the review shows one part');
+			await api.reviewTab.idle();
 			await viewConfig().update('partiallyStagedView', 'blocks', vscode.ConfigurationTarget.Global);
 			await waitFor(() => activeTextDiff() === undefined, 'the review shows both parts');
-			assert.strictEqual(openTabs().length, 1);
+			// The previous tab closes right after the new one opens.
+			await api.reviewTab.idle();
+			await waitFor(() => openTabs().length === 1, 'the previous review tab closes');
 		} finally {
 			await resetView();
 		}

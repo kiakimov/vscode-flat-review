@@ -255,7 +255,8 @@ export class ReviewTab implements vscode.Disposable {
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewPaths', active && this.sides ? [vscode.Uri.parse(this.sides.modified).fsPath] : []);
 		// A diff that shows the index on the right offers to open the working file, which can still be edited.
 		const showsIndex = active && this.sides !== undefined && vscode.Uri.parse(this.sides.modified).scheme !== 'file';
-		await vscode.commands.executeCommand('setContext', 'flatReview.canOpenWorkingFile', showsIndex && hasWorkingFile(ref.file));
+		const stagedDeletion = ref?.file.staged?.status === 'deleted';
+		await vscode.commands.executeCommand('setContext', 'flatReview.canOpenWorkingFile', showsIndex && !stagedDeletion && hasWorkingFile(ref.file));
 	}
 
 	dispose(): void {

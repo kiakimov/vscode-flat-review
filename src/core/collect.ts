@@ -3,7 +3,7 @@ import { join, relative, sep } from 'node:path';
 import { excludeMatcher } from './exclude';
 import { git } from './git';
 import { mapLimited, PARALLEL_LIMIT } from './limit';
-import { parseRawNumstat, PathChange } from './patch';
+import { gitlinkPaths, parseRawNumstat, PathChange } from './patch';
 import { hasStagedChange, hasUnstagedChange, isConflicted, isUntracked, parseStatus, StatusEntry } from './status';
 import { ChangedFile, FileStatus, LayerChange, Repo, RepoChanges } from './types';
 
@@ -114,7 +114,8 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
 		Object.assign(changes, status.branch);
 		const staged = new Map(parseRawNumstat(stagedOutput).map((change) => [change.path, change]));
 		const unstaged = new Map(parseRawNumstat(unstagedOutput).map((change) => [change.path, change]));
-		const submodules = new Set(submodulePaths);
+		// A submodule that is not initialized is not in the repository list; its commit change still shows its mode.
+		const submodules = new Set([...submodulePaths, ...gitlinkPaths(stagedOutput), ...gitlinkPaths(unstagedOutput)]);
 		const isExcluded = excludeMatcher(options.excludes);
 		const included: StatusEntry[] = [];
 		const excluded = new Set<string>();
@@ -129,6 +130,12 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
 		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
 			file.unstaged = await untrackedChange(repo.path, file.path);
+		});
+		// A conflicted file can be deleted from the working tree before the conflict is resolved.
+		await mapLimited(files.filter((file) => file.conflicted), PARALLEL_LIMIT, async (file) => {
+			if (!(await lstat(join(repo.path, file.path)).catch(() => undefined))) {
+				file.unstaged = changeFromLetter('D', undefined);
+			}
 		});
 		changes.files = files.sort((left, right) => byPath.compare(left.path, right.path));
 	} catch (error) {

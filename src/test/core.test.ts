@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
 import { excludeMatcher } from '../core/exclude';
-import { parseRawNumstat } from '../core/patch';
+import { gitlinkPaths, parseRawNumstat } from '../core/patch';
 import { isWithin, toRepoPath } from '../core/paths';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
 import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
@@ -34,6 +34,11 @@ suite('core: parsing', () => {
 			['bin.dat', undefined, 'modified', true, 0, 0],
 			['new 日\t.txt', 'old.txt', 'renamed', false, 1, 1],
 		]);
+	});
+
+	test('gitlinkPaths finds submodule commits in raw records', () => {
+		const output = [':160000 160000 aaa bbb M', 'libs/sub', ':100644 100644 ccc ddd M', 'file.txt', ':000000 160000 000 eee A', 'new sub', '1\t1\tlibs/sub', ''].join('\0');
+		assert.deepStrictEqual([...gitlinkPaths(output)], ['libs/sub', 'new sub']);
 	});
 
 	test('parseStatus reads the branch, rename sources and untracked files, and skips untracked folders', () => {
@@ -345,6 +350,35 @@ suite('core: staging', function () {
 		commitAll(upstream, 'upstream');
 		run(repo, 'submodule', 'add', '-q', '--name', 'my library', upstream, 'vendor/my lib');
 		assert.deepStrictEqual((await listRepos(repo)).map((found) => found.name), ['repo', 'vendor/my lib']);
+	});
+
+	test('marks a staged commit of a submodule that is no longer initialized as a submodule change', async () => {
+		const upstream = join(base, 'upstream');
+		mkdirSync(upstream);
+		run(upstream, 'init', '-q', '-b', 'main');
+		write(join(upstream, 'u.txt'), 'u\n');
+		commitAll(upstream, 'upstream');
+		run(repo, 'submodule', 'add', '-q', upstream, 'sub');
+		commitAll(repo, 'add sub');
+		write(join(repo, 'sub', 'u.txt'), 'u\nchanged\n');
+		commitAll(join(repo, 'sub'), 'sub: changed');
+		run(repo, 'add', 'sub');
+		run(repo, 'submodule', 'deinit', '-q', '-f', 'sub');
+		const sub = fileOf(await changesOf(), 'sub');
+		assert.deepStrictEqual([sub.submodule, stageState(sub)], [true, 'staged']);
+	});
+
+	test('marks a conflicted file deleted from the working tree as deleted', async () => {
+		run(repo, 'checkout', '-q', '-b', 'other');
+		write(join(repo, 'a.txt'), 'other\n');
+		commitAll(repo, 'other');
+		run(repo, 'checkout', '-q', 'main');
+		write(join(repo, 'a.txt'), 'main\n');
+		commitAll(repo, 'main');
+		assert.throws(() => run(repo, 'merge', '-q', 'other'));
+		rmSync(join(repo, 'a.txt'));
+		const conflicted = fileOf(await changesOf(), 'a.txt');
+		assert.deepStrictEqual([conflicted.conflicted, conflicted.unstaged?.status], [true, 'deleted']);
 	});
 
 	test('refuses to discard an untracked file', async () => {
