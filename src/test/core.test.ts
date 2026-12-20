@@ -1,0 +1,184 @@
+import * as assert from 'assert';
+import { mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { collectChanges } from '../core/collect';
+import { matchesExclude } from '../core/exclude';
+import { parseRawNumstat } from '../core/patch';
+import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
+import { parseBranchLine, parseStatus } from '../core/status';
+import { ChangedFile, RepoChanges, stageState } from '../core/types';
+import { createFixture, createFolderFixture, Fixture, FolderFixture, run, write } from './gitFixture';
+
+const fileOf = (changes: RepoChanges, path: string): ChangedFile => {
+	const file = changes.files.find((candidate) => candidate.path === path);
+	assert.ok(file, `${path} is not in ${changes.files.map((candidate) => candidate.path).join(', ')}`);
+	return file;
+};
+
+suite('core: parsing', () => {
+	test('parseRawNumstat reads status, renames, binary files and paths as they are', () => {
+		const output = [
+			':000000 100644 0000000 76d4bb8 A', 'added.txt',
+			':100644 100644 badc806 29a070e M', 'bin.dat',
+			':100644 100644 0fdf397 e0318ee R083', 'old.txt', 'new 日\t.txt',
+			'1\t0\tadded.txt',
+			'-\t-\tbin.dat',
+			'1\t1\t', 'old.txt', 'new 日\t.txt',
+			'',
+		].join('\0');
+		assert.deepStrictEqual(parseRawNumstat(output).map((file) => [file.path, file.oldPath, file.status, file.binary, file.additions, file.deletions]), [
+			['added.txt', undefined, 'added', false, 1, 0],
+			['bin.dat', undefined, 'modified', true, 0, 0],
+			['new 日\t.txt', 'old.txt', 'renamed', false, 1, 1],
+		]);
+	});
+
+	test('parseStatus reads the branch, rename sources, untracked files and opaque folders', () => {
+		const output = ['## main...origin/main [ahead 2, behind 1]', 'MM a.txt', 'R  new\nname.txt', 'old.txt', '?? notes/x.txt', '?? embedded/', 'UU conflict.txt', ''].join('\0');
+		const status = parseStatus(output);
+		assert.deepStrictEqual(status.branch, { branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1 });
+		assert.deepStrictEqual(status.entries, [
+			{ x: 'M', y: 'M', path: 'a.txt' },
+			{ x: 'R', y: ' ', path: 'new\nname.txt', oldPath: 'old.txt' },
+			{ x: '?', y: '?', path: 'notes/x.txt' },
+			{ x: 'U', y: 'U', path: 'conflict.txt' },
+		]);
+		assert.deepStrictEqual(status.opaqueFolders, ['embedded']);
+	});
+
+	test('parseStatus refuses truncated output', () => {
+		assert.throws(() => parseStatus('## main\0 M a.txt'), /Incomplete/);
+	});
+
+	test('parseBranchLine reads unborn, detached and gone upstream branches', () => {
+		assert.deepStrictEqual(parseBranchLine('## No commits yet on main'), { branch: 'main', ahead: 0, behind: 0 });
+		assert.deepStrictEqual(parseBranchLine('## HEAD (no branch)'), { branch: '(detached)', ahead: 0, behind: 0 });
+		assert.deepStrictEqual(parseBranchLine('## topic...origin/topic [gone]'), { branch: 'topic', upstream: 'origin/topic', ahead: 0, behind: 0 });
+		assert.deepStrictEqual(parseBranchLine('## local'), { branch: 'local', upstream: undefined, ahead: 0, behind: 0 });
+	});
+
+	test('matchesExclude matches names without slash and paths with slash', () => {
+		assert.ok(matchesExclude('src/tests/a.ts', ['tests']));
+		assert.ok(matchesExclude('src/test_a.py', ['test_*']));
+		assert.ok(matchesExclude('module/tests/a.py', ['module/tests/*']));
+		assert.ok(!matchesExclude('src/contest.py', ['test_*']));
+		assert.ok(!matchesExclude('other/module/tests/a.py', ['module/tests/*']));
+	});
+});
+
+suite('core: collecting changes', function () {
+	this.timeout(60_000);
+	let fixture: Fixture;
+
+	suiteSetup(() => {
+		fixture = createFixture();
+	});
+
+	suiteTeardown(() => {
+		rmSync(fixture.base, { recursive: true, force: true });
+	});
+
+	test('finds the superproject from inside a submodule and lists the submodule', async () => {
+		assert.strictEqual(await findScanRoot(fixture.library), fixture.superproject);
+		const repos = await listRepos(fixture.superproject);
+		assert.deepStrictEqual(repos.map((repo) => [repo.name, repo.parent]), [['superproject', undefined], ['libs/library', fixture.superproject]]);
+	});
+
+	test('leaves out a linked worktree of a repository that is also found', async () => {
+		const repos = await listRepos(fixture.base);
+		assert.ok(repos.every((repo) => repo.path !== fixture.worktree), repos.map((repo) => repo.name).join(', '));
+	});
+
+	test('splits staged, unstaged, partial, renamed, deleted and untracked changes', async () => {
+		const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: [] });
+		assert.strictEqual(superproject.error, undefined);
+		assert.strictEqual(superproject.branch, 'main');
+
+		const app = fileOf(superproject, 'app.txt');
+		assert.strictEqual(stageState(app), 'unstaged');
+		assert.deepStrictEqual([app.unstaged?.additions, app.unstaged?.deletions], [2, 1]);
+
+		const partial = fileOf(superproject, 'partial.txt');
+		assert.strictEqual(stageState(partial), 'partial');
+		assert.deepStrictEqual([partial.staged?.additions, partial.staged?.deletions, partial.unstaged?.additions, partial.unstaged?.deletions], [1, 1, 1, 1]);
+
+		const renamed = fileOf(superproject, 'new-name.txt');
+		assert.deepStrictEqual([stageState(renamed), renamed.staged?.status, renamed.staged?.oldPath], ['staged', 'renamed', 'old-name.txt']);
+
+		const removed = fileOf(superproject, 'remove.txt');
+		assert.deepStrictEqual([stageState(removed), removed.staged?.status, removed.staged?.deletions], ['staged', 'deleted', 1]);
+
+		const untracked = fileOf(superproject, 'notes/日本語 file.txt');
+		assert.deepStrictEqual([untracked.untracked, stageState(untracked), untracked.unstaged?.status, untracked.unstaged?.additions], [true, 'unstaged', 'added', 2]);
+	});
+
+	test('lists a dirty submodule in the submodule only', async () => {
+		const [superproject, library] = await collectChanges(await listRepos(fixture.superproject), { excludes: [] });
+		assert.ok(superproject.files.every((file) => file.path !== 'libs/library'));
+		assert.deepStrictEqual(library.files.map((file) => [file.path, stageState(file), file.unstaged?.additions]), [['lib.txt', 'unstaged', 1]]);
+	});
+
+	test('marks a moved submodule commit as a submodule change', async () => {
+		run(fixture.library, 'commit', '-q', '-am', 'library: three');
+		try {
+			const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: [] });
+			const submodule = fileOf(superproject, 'libs/library');
+			assert.deepStrictEqual([submodule.submodule, stageState(submodule)], [true, 'unstaged']);
+		} finally {
+			run(fixture.library, 'reset', '-q', '--soft', 'HEAD~1');
+		}
+	});
+
+	test('hides excluded paths and reports them', async () => {
+		const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: ['tests'] });
+		assert.ok(superproject.files.every((file) => !file.path.startsWith('tests/')));
+		assert.deepStrictEqual(superproject.excluded, ['tests/test_app.txt']);
+	});
+
+	test('reports a repository that cannot be read without stopping the others', async () => {
+		const missing = join(fixture.base, 'missing');
+		const changes = await collectChanges([{ name: 'missing', path: missing }, ...(await listRepos(fixture.superproject))], { excludes: [] });
+		assert.ok(changes[0].error);
+		assert.strictEqual(changes[1].error, undefined);
+	});
+
+	test('reads a repository without commits', async () => {
+		const fresh = join(fixture.base, 'fresh');
+		mkdirSync(fresh);
+		run(fresh, 'init', '-q', '-b', 'main');
+		write(join(fresh, 'staged.txt'), 'staged\n');
+		run(fresh, 'add', 'staged.txt');
+		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
+		assert.strictEqual(changes.error, undefined);
+		assert.strictEqual(changes.branch, 'main');
+		assert.deepStrictEqual(changes.files.map((file) => [file.path, stageState(file), file.staged?.status]), [['staged.txt', 'staged', 'added']]);
+	});
+});
+
+suite('core: folder of repositories', function () {
+	this.timeout(60_000);
+	let fixture: FolderFixture;
+
+	suiteSetup(() => {
+		fixture = createFolderFixture();
+	});
+
+	suiteTeardown(() => {
+		rmSync(fixture.base, { recursive: true, force: true });
+	});
+
+	test('finds every repository under the folder, but not under node_modules', async () => {
+		const repos = await listWorkspaceRepos([fixture.workspace]);
+		assert.deepStrictEqual(repos.map((repo) => repo.name), ['app', 'notes/nested/repo3', 'tools']);
+	});
+
+	test('respects the scan depth and the scan excludes', async () => {
+		assert.deepStrictEqual((await listRepos(fixture.workspace, { scanDepth: 1 })).map((repo) => repo.name), ['app', 'tools']);
+		assert.deepStrictEqual((await listRepos(fixture.workspace, { scanExcludes: ['notes'] })).map((repo) => repo.name), ['app', 'tools']);
+	});
+
+	test('collects only the repositories with changes as changed', async () => {
+		const changes = await collectChanges(await listWorkspaceRepos([fixture.workspace]), { excludes: [] });
+		assert.deepStrictEqual(changes.filter((repo) => repo.files.length > 0).map((repo) => repo.repo.name), ['app']);
+	});
+});

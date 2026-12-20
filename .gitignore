@@ -1,0 +1,8 @@
+out
+dist
+node_modules
+.vscode-test/
+*.vsix
+*.local.md
+.DS_Store
+.code-review-graph/

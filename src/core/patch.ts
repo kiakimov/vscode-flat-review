@@ -1,0 +1,63 @@
+import { FileStatus, LayerChange } from './types';
+
+const RAW_STATUS: Record<string, FileStatus> = { A: 'added', C: 'added', D: 'deleted', R: 'renamed' };
+const NUMSTAT_RECORD = /^(-|\d+)\t(-|\d+)\t(.*)$/s;
+
+/** Line counts of one file from `git diff --numstat -z`. */
+export interface NumstatEntry {
+	path: string;
+	oldPath?: string;
+	binary: boolean;
+	additions: number;
+	deletions: number;
+}
+
+/** A layer change together with the path it belongs to. */
+export type PathChange = LayerChange & { path: string };
+
+function readRawRecords(fields: string[]): { statuses: Map<string, FileStatus>; end: number } {
+	const statuses = new Map<string, FileStatus>();
+	let index = 0;
+	while (index < fields.length && fields[index].startsWith(':')) {
+		const letter = fields[index].trim().split(' ').pop()![0];
+		const pathCount = letter === 'R' || letter === 'C' ? 2 : 1;
+		statuses.set(fields[index + pathCount], RAW_STATUS[letter] ?? 'modified');
+		index += 1 + pathCount;
+	}
+	return { statuses, end: index };
+}
+
+function readNumstatRecords(fields: string[], start: number): NumstatEntry[] {
+	const entries: NumstatEntry[] = [];
+	let index = start;
+	while (index < fields.length) {
+		const record = NUMSTAT_RECORD.exec(fields[index]);
+		if (!record) {
+			index++;
+			continue;
+		}
+		const [, added, deleted, path] = record;
+		const counts = { binary: added === '-', additions: Number(added) || 0, deletions: Number(deleted) || 0 };
+		if (path === '') {
+			entries.push({ path: fields[index + 2], oldPath: fields[index + 1], ...counts });
+			index += 3;
+		} else {
+			entries.push({ path, ...counts });
+			index += 1;
+		}
+	}
+	return entries;
+}
+
+/** Parses `git diff --numstat -z`. */
+export const parseNumstat = (output: string): NumstatEntry[] => readNumstatRecords(output.split('\0'), 0);
+
+/** Parses `git diff --raw --numstat -z`: the raw records give the status, the numstat records the line counts. */
+export function parseRawNumstat(output: string): PathChange[] {
+	const fields = output.split('\0');
+	const { statuses, end } = readRawRecords(fields);
+	return readNumstatRecords(fields, end).map((entry) => {
+		const status = statuses.get(entry.path) ?? 'modified';
+		return { ...entry, oldPath: status === 'renamed' ? entry.oldPath : undefined, status };
+	});
+}
