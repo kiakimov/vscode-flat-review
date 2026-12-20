@@ -7,6 +7,18 @@ parts as two blocks. The editor toolbar stages, unstages or discards the file.
 
 Planned: review comments on diff lines, sent to the [Varro](https://github.com/kiakimov/opencode-varro) chat composer.
 
+## Recommended settings
+
+A file changed in only one layer opens in the regular diff editor. That editor collapses unchanged lines only when
+this setting is on, so add it to your user settings:
+
+```json
+"diffEditor.hideUnchangedRegions.enabled": true
+```
+
+The setting applies to every diff editor in VS Code, including the built-in Git diffs.
+Flat Review does not change it for you.
+
 ## Limitations
 
 - Flat Review lists the repositories it finds in the workspace folders and their submodules registered in `.gitmodules`.
