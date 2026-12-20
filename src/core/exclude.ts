@@ -26,17 +26,16 @@ function globToRegExp(pattern: string): RegExp {
 }
 
 /**
- * Matches a repository path against exclude patterns: a pattern without `/` matches any file or folder name,
- * a pattern with `/` matches the path in the repository.
+ * Compiles exclude patterns once into a test for repository paths: a pattern without `/` matches any file or
+ * folder name, a pattern with `/` matches the path in the repository.
  */
-export function matchesExclude(path: string, patterns: string[]): boolean {
-	const parts = path.split('/');
-	return patterns.some((pattern) => {
-		if (pattern.includes('/')) {
-			const trimmed = pattern.replace(/^\/+|\/+$/g, '');
-			return globToRegExp(trimmed).test(path) || globToRegExp(`${trimmed}/*`).test(path);
-		}
-		const matcher = globToRegExp(pattern);
-		return parts.some((part) => matcher.test(part));
-	});
+export function excludeMatcher(patterns: string[]): (path: string) => boolean {
+	const byName = patterns.filter((pattern) => !pattern.includes('/')).map(globToRegExp);
+	const byPath = patterns
+		.filter((pattern) => pattern.includes('/'))
+		.map((pattern) => pattern.replace(/^\/+|\/+$/g, ''))
+		.flatMap((trimmed) => [globToRegExp(trimmed), globToRegExp(`${trimmed}/*`)]);
+	return (path) => byPath.some((matcher) => matcher.test(path)) || path.split('/').some((part) => byName.some((matcher) => matcher.test(part)));
 }
+
+export const matchesExclude = (path: string, patterns: string[]): boolean => excludeMatcher(patterns)(path);

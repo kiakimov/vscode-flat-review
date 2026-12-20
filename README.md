@@ -3,9 +3,8 @@
 Review uncommitted changes in VS Code across every repository and submodule in a folder.
 Flat Review lists the changed repositories and their files, opens each file in the native multi-file diff editor,
 and stages, unstages or discards changes from the editor toolbar.
-Review comments go to the [Varro](https://github.com/kiakimov/opencode-varro) chat composer.
 
-> Work in progress. The first release is not available yet.
+Planned: review comments on diff lines, sent to the [Varro](https://github.com/kiakimov/opencode-varro) chat composer.
 
 ## Limitations
 

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitOptional, runGit } from './git';
+import { mapLimited, PARALLEL_LIMIT } from './limit';
 import { DEFAULT_SCAN_DEPTH, Repo } from './types';
 
 const ALWAYS_SKIPPED_FOLDERS = new Set(['.git', 'node_modules']);
@@ -40,15 +41,16 @@ export async function findScanRoot(start: string): Promise<string> {
 	}
 }
 
+/** Reads the submodule paths; NUL output keeps spaces in submodule names and paths intact. */
 async function readSubmodulePaths(repoPath: string): Promise<string[]> {
 	if (!existsSync(join(repoPath, '.gitmodules'))) {
 		return [];
 	}
-	const entries = await gitOptional(repoPath, 'config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$');
+	const entries = await gitOptional(repoPath, 'config', '-f', '.gitmodules', '-z', '--get-regexp', '^submodule\\..*\\.path$');
 	return entries
-		.split('\n')
-		.filter(Boolean)
-		.map((line) => line.slice(line.indexOf(' ') + 1))
+		.split('\0')
+		.filter((record) => record.includes('\n'))
+		.map((record) => record.slice(record.indexOf('\n') + 1))
 		.sort((left, right) => left.localeCompare(right));
 }
 
@@ -116,7 +118,7 @@ export async function listRepos(scanRoot: string, options: ScanOptions = {}): Pr
 	const topLevel = folders.map((path): Repo => ({ name: nameFor(scanRoot, path), path }));
 	const visited = new Set(folders);
 	const groups = await Promise.all(topLevel.map(async (repo) => [repo, ...(await submoduleRepos(scanRoot, repo, visited))]));
-	const dirs = new Map(await Promise.all(groups.flat().map(async (repo) => [repo.path, await gitDirsOf(repo.path)] as const)));
+	const dirs = new Map(await mapLimited(groups.flat(), PARALLEL_LIMIT, async (repo) => [repo.path, await gitDirsOf(repo.path)] as const));
 	const mainCommonDirs = new Set([...dirs.values()].filter((entry) => !isLinkedWorktree(entry)).map((entry) => entry.commonDir));
 	const worktreeOfFoundRepo = (repo: Repo): boolean => isLinkedWorktree(dirs.get(repo.path)!) && mainCommonDirs.has(dirs.get(repo.path)!.commonDir);
 	return groups.filter(([first]) => !worktreeOfFoundRepo(first)).flat();

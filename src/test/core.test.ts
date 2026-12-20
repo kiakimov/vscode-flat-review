@@ -277,6 +277,16 @@ suite('core: staging', function () {
 		assert.strictEqual(readFileSync(join(repo, 'dir'), 'utf8'), 'precious\n');
 	});
 
+	test('finds a submodule with spaces in its name and path', async () => {
+		const upstream = join(base, 'upstream');
+		mkdirSync(upstream);
+		run(upstream, 'init', '-q', '-b', 'main');
+		write(join(upstream, 'u.txt'), 'u\n');
+		commitAll(upstream, 'upstream');
+		run(repo, 'submodule', 'add', '-q', '--name', 'my library', upstream, 'vendor/my lib');
+		assert.deepStrictEqual((await listRepos(repo)).map((found) => found.name), ['repo', 'vendor/my lib']);
+	});
+
 	test('refuses to discard an untracked file', async () => {
 		write(join(repo, 'new.txt'), 'new\n');
 		await assert.rejects(discardUnstaged(repo, fileOf(await changesOf(), 'new.txt')), StagingError);

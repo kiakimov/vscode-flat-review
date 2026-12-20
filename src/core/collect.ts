@@ -1,13 +1,13 @@
 import { stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
-import { matchesExclude } from './exclude';
+import { join, relative, sep } from 'node:path';
+import { excludeMatcher } from './exclude';
 import { git, runGit } from './git';
+import { mapLimited, PARALLEL_LIMIT } from './limit';
 import { parseNumstat, parseRawNumstat, PathChange } from './patch';
 import { hasStagedChange, hasUnstagedChange, isConflicted, isUntracked, parseStatus, StatusEntry } from './status';
 import { ChangedFile, FileStatus, LayerChange, Repo, RepoChanges } from './types';
 
 const UNTRACKED_SIZE_LIMIT = 512 * 1024;
-const PARALLEL_LIMIT = 8;
 // Submodule content is reviewed in the submodule itself; the superproject shows only a moved submodule commit.
 const IGNORE_DIRTY_SUBMODULES = '--ignore-submodules=dirty';
 const DIFF_FLAGS = ['--no-color', '--no-ext-diff', '--no-textconv', IGNORE_DIRTY_SUBMODULES, '--raw', '--numstat', '-z'];
@@ -16,19 +16,6 @@ const STATUS_LETTERS: Record<string, FileStatus> = { A: 'added', C: 'added', D: 
 /** Settings that decide which changes are collected. */
 export interface CollectOptions {
 	excludes: string[];
-}
-
-export async function mapLimited<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
-	const results: R[] = new Array(items.length);
-	let next = 0;
-	const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-		while (next < items.length) {
-			const index = next++;
-			results[index] = await map(items[index]);
-		}
-	});
-	await Promise.all(workers);
-	return results;
 }
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -108,8 +95,17 @@ export async function collectRepoChanges(repo: Repo, submodulePaths: string[], o
 		const staged = new Map(parseRawNumstat(stagedOutput).map((change) => [change.path, change]));
 		const unstaged = new Map(parseRawNumstat(unstagedOutput).map((change) => [change.path, change]));
 		const submodules = new Set(submodulePaths);
-		const included = status.entries.filter((entry) => !matchesExclude(entry.path, options.excludes));
-		changes.excluded = [...new Set(status.entries.filter((entry) => matchesExclude(entry.path, options.excludes)).map((entry) => entry.path))].sort();
+		const isExcluded = excludeMatcher(options.excludes);
+		const included: StatusEntry[] = [];
+		const excluded = new Set<string>();
+		for (const entry of status.entries) {
+			if (isExcluded(entry.path)) {
+				excluded.add(entry.path);
+			} else {
+				included.push(entry);
+			}
+		}
+		changes.excluded = [...excluded].sort();
 		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
 			file.unstaged = await untrackedChange(repo.path, file.path);
@@ -123,6 +119,7 @@ export async function collectRepoChanges(repo: Repo, submodulePaths: string[], o
 
 /** Collects the changes of every repository; a repository that fails reports its error and does not stop the others. */
 export async function collectChanges(repos: Repo[], options: CollectOptions): Promise<RepoChanges[]> {
-	const submodulesOf = (repo: Repo): string[] => repos.filter((child) => child.parent === repo.path).map((child) => relative(repo.path, child.path));
+	// Git reports paths with `/` on every platform.
+	const submodulesOf = (repo: Repo): string[] => repos.filter((child) => child.parent === repo.path).map((child) => relative(repo.path, child.path).split(sep).join('/'));
 	return mapLimited(repos, PARALLEL_LIMIT, (repo) => collectRepoChanges(repo, submodulesOf(repo), options));
 }
