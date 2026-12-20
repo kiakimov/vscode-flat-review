@@ -170,7 +170,7 @@ suite('core: folder of repositories', function () {
 	});
 
 	test('finds every repository under the folder, but not under node_modules', async () => {
-		const repos = await listWorkspaceRepos([fixture.workspace]);
+		const { repos } = await listWorkspaceRepos([fixture.workspace]);
 		assert.deepStrictEqual(repos.map((repo) => repo.name), ['app', 'notes/nested/repo3', 'tools']);
 	});
 
@@ -179,8 +179,23 @@ suite('core: folder of repositories', function () {
 		assert.deepStrictEqual((await listRepos(fixture.workspace, { scanExcludes: ['notes'] })).map((repo) => repo.name), ['app', 'tools']);
 	});
 
+	test('keeps the repositories of the other folders when one folder cannot be searched', async () => {
+		const { repos, errors } = await listWorkspaceRepos([join(fixture.base, 'missing'), fixture.workspace]);
+		assert.deepStrictEqual(repos.map((repo) => repo.name), ['app', 'notes/nested/repo3', 'tools']);
+		assert.strictEqual(errors.length, 1);
+	});
+
+	test('ignores submodule paths that point at the repository itself or outside it', async () => {
+		write(join(fixture.tools, '.gitmodules'), '[submodule "self"]\n\tpath = .\n[submodule "up"]\n\tpath = ../app\n');
+		try {
+			assert.deepStrictEqual((await listRepos(fixture.tools)).map((repo) => repo.path), [fixture.tools]);
+		} finally {
+			rmSync(join(fixture.tools, '.gitmodules'));
+		}
+	});
+
 	test('collects only the repositories with changes as changed', async () => {
-		const changes = await collectChanges(await listWorkspaceRepos([fixture.workspace]), { excludes: [] });
+		const changes = await collectChanges((await listWorkspaceRepos([fixture.workspace])).repos, { excludes: [] });
 		assert.deepStrictEqual(changes.filter((repo) => repo.files.length > 0).map((repo) => repo.repo.name), ['app']);
 	});
 });
@@ -233,17 +248,47 @@ suite('core: staging', function () {
 		assert.strictEqual(stageState(fileOf(await changesOf(), 'a.txt')), 'staged');
 	});
 
+	test('shows a staged deletion and the untracked file of the same path as one file', async () => {
+		run(repo, 'rm', '--cached', '-q', 'a.txt');
+		const files = (await changesOf()).files.filter((file) => file.path === 'a.txt');
+		assert.deepStrictEqual(files.map((file) => [stageState(file), file.staged?.status, file.unstaged?.status, file.untracked]), [['partial', 'deleted', 'added', true]]);
+		await unstageFile(repo, files[0]);
+		assert.deepStrictEqual((await changesOf()).files, []);
+	});
+
+	test('counts an untracked file named "-" without reading standard input', async () => {
+		write(join(repo, '-'), 'dash\n');
+		assert.deepStrictEqual(fileOf(await changesOf(), '-').unstaged?.additions, 1);
+	});
+
+	test('refuses to discard a deleted file whose path is now a folder, and keeps the folder', async () => {
+		rmSync(join(repo, 'a.txt'));
+		write(join(repo, 'a.txt', 'precious.txt'), 'keep\n');
+		await assert.rejects(discardUnstaged(repo, fileOf(await changesOf(), 'a.txt')), StagingError);
+		assert.strictEqual(readFileSync(join(repo, 'a.txt', 'precious.txt'), 'utf8'), 'keep\n');
+	});
+
+	test('refuses to discard a file whose folder is now a file, and keeps that file', async () => {
+		write(join(repo, 'dir', 'b.txt'), 'b\n');
+		commitAll(repo, 'second');
+		rmSync(join(repo, 'dir'), { recursive: true });
+		write(join(repo, 'dir'), 'precious\n');
+		await assert.rejects(discardUnstaged(repo, { path: 'dir/b.txt', unstaged: { status: 'deleted', binary: false, additions: 0, deletions: 1 }, untracked: false, conflicted: false, submodule: false }), StagingError);
+		assert.strictEqual(readFileSync(join(repo, 'dir'), 'utf8'), 'precious\n');
+	});
+
 	test('refuses to discard an untracked file', async () => {
 		write(join(repo, 'new.txt'), 'new\n');
 		await assert.rejects(discardUnstaged(repo, fileOf(await changesOf(), 'new.txt')), StagingError);
 	});
 
-	test('unstages a file in a repository without commits', async () => {
+	test('unstages a partially staged file in a repository without commits', async () => {
 		const fresh = join(base, 'fresh');
 		mkdirSync(fresh);
 		run(fresh, 'init', '-q', '-b', 'main');
 		write(join(fresh, 'x.txt'), 'x\n');
 		run(fresh, 'add', 'x.txt');
+		write(join(fresh, 'x.txt'), 'x\ny\n');
 		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
 		await unstageFile(fresh, fileOf(changes, 'x.txt'));
 		const [after] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });

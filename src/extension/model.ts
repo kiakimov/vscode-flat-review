@@ -10,18 +10,22 @@ export interface FileRef {
 	file: ChangedFile;
 }
 
-/** Latest changes of the workspace repositories; one refresh runs at a time and requests during it are merged. */
+/**
+ * Latest changes of the workspace repositories. Refreshes run one at a time; a request made during a refresh
+ * queues one more, and its promise settles only after a refresh that started after the request.
+ */
 export class ChangesModel implements vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.changed.event;
 
 	private repos: Repo[] | undefined;
-	private running: Promise<void> | undefined;
-	private pending: { rescan: boolean } | undefined;
+	private loop: Promise<void> | undefined;
+	private queued = false;
+	private queuedRescan = false;
 
 	/** Repositories that have changes or could not be read. */
 	changes: RepoChanges[] = [];
-	/** Why the repositories could not be listed. */
+	/** Why some or all workspace folders could not be searched for repositories. */
 	error: string | undefined;
 	loaded = false;
 
@@ -29,19 +33,10 @@ export class ChangesModel implements vscode.Disposable {
 
 	/** Reads the changes again; `rescan` also searches the workspace for repositories again. */
 	refresh(rescan = false): Promise<void> {
-		if (this.running) {
-			this.pending = { rescan: rescan || (this.pending?.rescan ?? false) };
-			return this.running;
-		}
-		this.running = this.collect(rescan).finally(() => {
-			this.running = undefined;
-			const next = this.pending;
-			this.pending = undefined;
-			if (next) {
-				void this.refresh(next.rescan);
-			}
-		});
-		return this.running;
+		this.queued = true;
+		this.queuedRescan ||= rescan;
+		this.loop ??= this.drain();
+		return this.loop;
 	}
 
 	find(repoPath: string, path: string): FileRef | undefined {
@@ -50,19 +45,36 @@ export class ChangesModel implements vscode.Disposable {
 		return repo && file ? { repo, file } : undefined;
 	}
 
+	private async drain(): Promise<void> {
+		try {
+			while (this.queued) {
+				const rescan = this.queuedRescan;
+				this.queued = false;
+				this.queuedRescan = false;
+				await this.collect(rescan);
+			}
+		} finally {
+			this.loop = undefined;
+		}
+	}
+
 	private async collect(rescan: boolean): Promise<void> {
 		const settings = readSettings();
 		try {
 			if (rescan || !this.repos) {
 				const folders = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file').map((folder) => folder.uri.fsPath);
-				this.repos = await listWorkspaceRepos(folders, { scanDepth: settings.scanDepth, scanExcludes: settings.scanExcludes });
+				const found = await listWorkspaceRepos(folders, { scanDepth: settings.scanDepth, scanExcludes: settings.scanExcludes });
+				this.repos = found.repos;
+				this.error = found.errors.length > 0 ? `Could not search: ${found.errors.join('; ')}` : undefined;
+				for (const error of found.errors) {
+					this.log.error(`Could not search for repositories: ${error}`);
+				}
 			}
 			const collected = await collectChanges(this.repos, { excludes: settings.excludes });
 			for (const failed of collected.filter((repo) => repo.error)) {
 				this.log.warn(`${failed.repo.path}: ${failed.error}`);
 			}
 			this.changes = collected.filter((repo) => repo.files.length > 0 || repo.error);
-			this.error = undefined;
 		} catch (error) {
 			this.changes = [];
 			this.error = error instanceof Error ? error.message : String(error);

@@ -32,7 +32,11 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
 		}
 		const object = query.revision === 'HEAD' ? `HEAD:${query.path}` : `:${query.path}`;
 		const result = await runGit(query.repo, ['show', object]);
-		return result.code === 0 ? result.stdout : '';
+		if (result.code !== 0) {
+			// An empty document would look like every line was added or deleted; the editor shows the error instead.
+			throw new Error(`Could not read ${query.path} from ${query.revision === 'HEAD' ? 'HEAD' : 'the index'}: ${result.stderr.trim()}`);
+		}
+		return result.stdout;
 	}
 
 	/** Reloads the open revision documents, because staging changes what the index holds. */

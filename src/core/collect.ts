@@ -44,7 +44,8 @@ async function untrackedChange(repoPath: string, path: string): Promise<LayerCha
 	if (await isLargeFile(join(repoPath, path))) {
 		return added;
 	}
-	const result = await runGit(repoPath, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--numstat', '-z', '--', '/dev/null', path]);
+	// The `./` prefix keeps a file named `-` from being read as standard input.
+	const result = await runGit(repoPath, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--numstat', '-z', '--', '/dev/null', `./${path}`]);
 	const entry = parseNumstat(result.stdout)[0];
 	return entry ? { ...added, binary: entry.binary, additions: entry.additions, deletions: entry.deletions } : added;
 }
@@ -57,26 +58,40 @@ function changeFromLetter(letter: string, oldPath: string | undefined): LayerCha
 
 const withoutPath = ({ path: _path, ...change }: PathChange): LayerChange => change;
 
-function changedFile(entry: StatusEntry, staged: Map<string, PathChange>, unstaged: Map<string, PathChange>, submodules: Set<string>): ChangedFile {
+/**
+ * Builds one file from its status entries. Git reports a path twice when its staged deletion is followed by an
+ * untracked file of the same name (`D  f` and `?? f`): the two become the staged and unstaged layers of one file.
+ */
+function changedFile(entries: StatusEntry[], staged: Map<string, PathChange>, unstaged: Map<string, PathChange>, submodules: Set<string>): ChangedFile {
+	const tracked = entries.find((entry) => !isUntracked(entry));
+	const path = entries[0].path;
 	const file: ChangedFile = {
-		path: entry.path,
-		untracked: isUntracked(entry),
-		conflicted: isConflicted(entry),
-		submodule: submodules.has(entry.path),
+		path,
+		untracked: entries.some(isUntracked),
+		conflicted: tracked !== undefined && isConflicted(tracked),
+		submodule: submodules.has(path),
 	};
 	if (file.conflicted) {
 		file.unstaged = changeFromLetter('M', undefined);
 		return file;
 	}
-	if (hasStagedChange(entry)) {
-		const counted = staged.get(entry.path);
-		file.staged = counted ? withoutPath(counted) : changeFromLetter(entry.x, entry.oldPath);
+	if (tracked && hasStagedChange(tracked)) {
+		const counted = staged.get(path);
+		file.staged = counted ? withoutPath(counted) : changeFromLetter(tracked.x, tracked.oldPath);
 	}
-	if (hasUnstagedChange(entry) && !file.untracked) {
-		const counted = unstaged.get(entry.path);
-		file.unstaged = counted ? withoutPath(counted) : changeFromLetter(entry.y, undefined);
+	if (tracked && hasUnstagedChange(tracked) && !file.untracked) {
+		const counted = unstaged.get(path);
+		file.unstaged = counted ? withoutPath(counted) : changeFromLetter(tracked.y, undefined);
 	}
 	return file;
+}
+
+function groupByPath(entries: StatusEntry[]): StatusEntry[][] {
+	const groups = new Map<string, StatusEntry[]>();
+	for (const entry of entries) {
+		groups.set(entry.path, [...(groups.get(entry.path) ?? []), entry]);
+	}
+	return [...groups.values()];
 }
 
 /** Collects the staged, unstaged and untracked changes of one repository. */
@@ -94,8 +109,8 @@ export async function collectRepoChanges(repo: Repo, submodulePaths: string[], o
 		const unstaged = new Map(parseRawNumstat(unstagedOutput).map((change) => [change.path, change]));
 		const submodules = new Set(submodulePaths);
 		const included = status.entries.filter((entry) => !matchesExclude(entry.path, options.excludes));
-		changes.excluded = status.entries.filter((entry) => matchesExclude(entry.path, options.excludes)).map((entry) => entry.path).sort();
-		const files = included.map((entry) => changedFile(entry, staged, unstaged, submodules));
+		changes.excluded = [...new Set(status.entries.filter((entry) => matchesExclude(entry.path, options.excludes)).map((entry) => entry.path))].sort();
+		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
 			file.unstaged = await untrackedChange(repo.path, file.path);
 		});

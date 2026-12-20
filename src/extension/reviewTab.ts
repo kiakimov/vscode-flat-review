@@ -5,22 +5,26 @@ import { fileState } from './changesTree';
 import { contentUri, diffSides } from './content';
 import { ChangesModel, FileRef } from './model';
 
-/** Every review tab title starts with it, so the tab can be told apart from other multi-file diff tabs. */
+/** Every review tab title starts with it; the prefix only helps to recognize the tab right after it opens. */
 export const REVIEW_TITLE_PREFIX = 'Flat Review: ';
 
 const LAYER_ORDER: Layer[] = ['unstaged', 'staged'];
 
 const presentLayers = (file: ChangedFile): Layer[] => LAYER_ORDER.filter((layer) => (layer === 'staged' ? file.staged : file.unstaged));
 
-/** Identifies what the tab shows; when it changes, the tab is opened again with the new blocks. */
+/**
+ * Identifies the blocks the tab shows and their sides. Line counts are left out: an edit changes the content,
+ * which the documents update on their own, and must not reopen the tab and lose the scroll position.
+ */
 function blocksKey(file: ChangedFile): string {
-	return JSON.stringify([file.staged, file.unstaged]);
+	const side = (layer: Layer) => {
+		const change = layer === 'staged' ? file.staged : file.unstaged;
+		return [layer, change?.status, change?.oldPath];
+	};
+	return JSON.stringify([file.untracked, ...presentLayers(file).map(side)]);
 }
 
-const reviewTabs = (): vscode.Tab[] =>
-	vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.label.startsWith(REVIEW_TITLE_PREFIX));
-
-const isReviewTabActive = (): boolean => vscode.window.tabGroups.activeTabGroup.activeTab?.label.startsWith(REVIEW_TITLE_PREFIX) === true;
+const openTabs = (): Set<vscode.Tab> => new Set(vscode.window.tabGroups.all.flatMap((group) => group.tabs));
 
 /**
  * Keeps one multi-file diff tab with the selected file: one block per layer, unstaged first.
@@ -28,7 +32,11 @@ const isReviewTabActive = (): boolean => vscode.window.tabGroups.activeTabGroup.
  */
 export class ReviewTab implements vscode.Disposable {
 	private current: { repoPath: string; path: string; key: string } | undefined;
+	/** The tab this instance opened; other tabs are never closed or treated as the review tab. */
+	private tab: vscode.Tab | undefined;
 	private stale = false;
+	private requested: FileRef | undefined;
+	private opening: Promise<void> | undefined;
 	private readonly subscriptions: vscode.Disposable[];
 
 	constructor(private readonly model: ChangesModel) {
@@ -44,7 +52,42 @@ export class ReviewTab implements vscode.Disposable {
 		return this.current ? this.model.find(this.current.repoPath, this.current.path) : undefined;
 	}
 
-	async open(ref: FileRef): Promise<void> {
+	/** The review tab's file when that tab is the active one; editor toolbar commands act only on it. */
+	activeRef(): FileRef | undefined {
+		return this.isActive() ? this.currentRef() : undefined;
+	}
+
+	/** Opens the file; while a tab is opening, only the last request is opened after it. */
+	open(ref: FileRef): Promise<void> {
+		this.requested = ref;
+		this.opening ??= this.drainRequests();
+		return this.opening;
+	}
+
+	/** Opens the layer that can be edited, or the staged one, in a regular diff editor where line selection works. */
+	async openSingleDiff(ref: FileRef): Promise<void> {
+		const { repo, file } = ref;
+		const layer: Layer = file.unstaged ? 'unstaged' : 'staged';
+		const { original, modified } = diffSides(repo.repo.path, file, layer);
+		const empty = contentUri(repo.repo.path, 'empty', file.path);
+		await vscode.commands.executeCommand('vscode.diff', original ?? empty, modified ?? empty, `${basename(file.path)} (${layer})`, { preview: false });
+	}
+
+	private async drainRequests(): Promise<void> {
+		try {
+			while (this.requested) {
+				const ref = this.requested;
+				this.requested = undefined;
+				await this.show(ref);
+			}
+		} finally {
+			this.opening = undefined;
+		}
+		// Changes that arrived while the tab was opening are checked now.
+		await this.sync();
+	}
+
+	private async show(ref: FileRef): Promise<void> {
 		const { repo, file } = ref;
 		const repoPath = repo.repo.path;
 		if (file.conflicted) {
@@ -59,67 +102,76 @@ export class ReviewTab implements vscode.Disposable {
 			const { original, modified } = diffSides(repoPath, file, layer);
 			return [vscode.Uri.file(join(repoPath, file.path)), original, modified];
 		});
-		const previous = reviewTabs();
+		const previous = this.liveTab();
 		await vscode.commands.executeCommand('vscode.changes', `${REVIEW_TITLE_PREFIX}${basename(file.path)} — ${repo.repo.name}`, resources);
+		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+		this.tab = active?.label.startsWith(REVIEW_TITLE_PREFIX) ? active : undefined;
 		this.current = { repoPath, path: file.path, key: blocksKey(file) };
 		this.stale = false;
-		await this.closeTabs(previous);
-		await this.updateContext();
+		if (previous && previous !== this.tab) {
+			await this.closeTab(previous);
+		}
 	}
 
-	/** Opens the layer that can be edited, or the staged one, in a regular diff editor where line selection works. */
-	async openSingleDiff(ref: FileRef): Promise<void> {
-		const { repo, file } = ref;
-		const layer: Layer = file.unstaged ? 'unstaged' : 'staged';
-		const { original, modified } = diffSides(repo.repo.path, file, layer);
-		const empty = contentUri(repo.repo.path, 'empty', file.path);
-		await vscode.commands.executeCommand('vscode.diff', original ?? empty, modified ?? empty, `${basename(file.path)} (${layer})`, { preview: false });
+	private liveTab(): vscode.Tab | undefined {
+		return this.tab && openTabs().has(this.tab) ? this.tab : undefined;
+	}
+
+	private isActive(): boolean {
+		const tab = this.liveTab();
+		return tab !== undefined && vscode.window.tabGroups.activeTabGroup.activeTab === tab;
+	}
+
+	private async closeTab(tab: vscode.Tab): Promise<void> {
+		if (openTabs().has(tab) && !(await vscode.window.tabGroups.close(tab, true))) {
+			void vscode.window.showWarningMessage('Flat Review: the previous review tab could not be closed.');
+		}
 	}
 
 	private async sync(): Promise<void> {
-		if (!this.current) {
-			await this.updateContext();
+		if (this.opening) {
 			return;
 		}
-		const ref = this.currentRef();
-		if (!ref || ref.file.conflicted) {
-			this.current = undefined;
-			await this.closeTabs(reviewTabs(), false);
-		} else if (blocksKey(ref.file) !== this.current.key) {
-			this.stale = true;
-			if (isReviewTabActive()) {
-				await this.open(ref);
-				return;
+		if (this.current) {
+			const ref = this.currentRef();
+			if (!ref || ref.file.conflicted) {
+				const tab = this.liveTab();
+				this.current = undefined;
+				this.tab = undefined;
+				if (tab) {
+					await this.closeTab(tab);
+				}
+			} else if (blocksKey(ref.file) !== this.current.key) {
+				this.stale = true;
+				if (this.isActive()) {
+					await this.open(ref);
+					return;
+				}
 			}
 		}
 		await this.updateContext();
 	}
 
 	private async onTabsChanged(): Promise<void> {
-		if (this.current && reviewTabs().length === 0) {
+		// Opening a tab fires these events itself; the opening run updates the state when it ends.
+		if (this.opening) {
+			return;
+		}
+		if (this.current && !this.liveTab()) {
 			this.current = undefined;
+			this.tab = undefined;
 		}
 		const ref = this.currentRef();
-		if (this.stale && ref && isReviewTabActive()) {
+		if (this.stale && ref && this.isActive()) {
 			await this.open(ref);
 			return;
 		}
 		await this.updateContext();
 	}
 
-	/** Closes the given tabs that are still open; the active tab is kept when it is the one just opened. */
-	private async closeTabs(tabs: vscode.Tab[], keepActive = true): Promise<void> {
-		const open = new Set(vscode.window.tabGroups.all.flatMap((group) => group.tabs));
-		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
-		const closing = tabs.filter((tab) => open.has(tab) && !(keepActive && tab === active));
-		if (closing.length > 0) {
-			await vscode.window.tabGroups.close(closing, true);
-		}
-	}
-
 	private async updateContext(): Promise<void> {
 		const ref = this.currentRef();
-		const active = ref !== undefined && isReviewTabActive();
+		const active = ref !== undefined && this.isActive();
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewTab', active);
 		await vscode.commands.executeCommand('setContext', 'flatReview.fileState', active ? fileState(ref.file) : '');
 	}

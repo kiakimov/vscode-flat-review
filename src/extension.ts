@@ -19,6 +19,7 @@ interface GitApi {
 	git: { path: string };
 	repositories: GitRepositoryApi[];
 	onDidOpenRepository: vscode.Event<GitRepositoryApi>;
+	onDidCloseRepository: vscode.Event<GitRepositoryApi>;
 }
 
 /** The built-in Git extension gives the Git binary to use and tells when a repository changes. */
@@ -58,7 +59,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	const register = (command: string, callback: (...args: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(command, callback));
 
 	/** A tree row passes its file; the editor toolbar passes the editor's resource, so the review tab's file is used. */
-	const targetOf = (arg: unknown): FileRef | undefined => (arg instanceof FileNode ? arg.ref : reviewTab.currentRef());
+	const targetOf = (arg: unknown): FileRef | undefined => (arg instanceof FileNode ? arg.ref : reviewTab.activeRef());
 
 	const runGitAction = async (action: () => Promise<void>): Promise<void> => {
 		try {
@@ -71,6 +72,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 
 	const stage = (ref: FileRef) => runGitAction(() => stageFile(ref.repo.repo.path, ref.file));
 	const unstage = (ref: FileRef) => runGitAction(() => unstageFile(ref.repo.repo.path, ref.file));
+
+	/** What a discard decision depends on; if it changes while the confirmation is open, the discard is cancelled. */
+	const discardKey = (file: FileRef['file']): string => JSON.stringify([file.untracked, file.conflicted, file.submodule, file.staged?.status, file.unstaged?.status]);
 
 	const discard = async (ref: FileRef): Promise<void> => {
 		const { repo, file } = ref;
@@ -85,10 +89,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		if ((await vscode.window.showWarningMessage(message, { modal: true }, confirm)) !== confirm) {
 			return;
 		}
+		await model.refresh();
+		const latest = model.find(repo.repo.path, file.path);
+		if (!latest || discardKey(latest.file) !== discardKey(file)) {
+			void vscode.window.showWarningMessage(`Flat Review: ${file.path} changed while the confirmation was open. Nothing was discarded; review it again.`);
+			return;
+		}
 		await runGitAction(() =>
-			file.untracked
+			latest.file.untracked
 				? Promise.resolve(vscode.workspace.fs.delete(vscode.Uri.file(join(repo.repo.path, file.path)), { useTrash: true }))
-				: discardUnstaged(repo.repo.path, file),
+				: discardUnstaged(repo.repo.path, latest.file),
 		);
 	};
 
@@ -114,19 +124,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	}));
 
 	let refreshTimer: NodeJS.Timeout | undefined;
-	const scheduleRefresh = () => {
+	let rescanQueued = false;
+	/** Debounces automatic refreshes; `rescan` also searches for new or removed repositories. */
+	const scheduleRefresh = (rescan = false) => {
 		if (!readSettings().autoRefresh) {
 			return;
 		}
+		rescanQueued ||= rescan;
 		clearTimeout(refreshTimer);
-		refreshTimer = setTimeout(() => void model.refresh(), AUTO_REFRESH_DELAY_MS);
+		refreshTimer = setTimeout(() => {
+			const withRescan = rescanQueued;
+			rescanQueued = false;
+			void model.refresh(withRescan);
+		}, AUTO_REFRESH_DELAY_MS);
 	};
+	const refreshOnEvent = () => scheduleRefresh();
 	context.subscriptions.push(
 		{ dispose: () => clearTimeout(refreshTimer) },
-		vscode.workspace.onDidSaveTextDocument(scheduleRefresh),
-		vscode.workspace.onDidCreateFiles(scheduleRefresh),
-		vscode.workspace.onDidDeleteFiles(scheduleRefresh),
-		vscode.workspace.onDidRenameFiles(scheduleRefresh),
+		vscode.workspace.onDidSaveTextDocument(refreshOnEvent),
+		vscode.workspace.onDidCreateFiles(refreshOnEvent),
+		vscode.workspace.onDidDeleteFiles(refreshOnEvent),
+		vscode.workspace.onDidRenameFiles(refreshOnEvent),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration(SECTION)) {
 				void model.refresh(true);
@@ -136,9 +154,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	);
 	if (git) {
 		for (const repository of git.repositories) {
-			context.subscriptions.push(repository.state.onDidChange(scheduleRefresh));
+			context.subscriptions.push(repository.state.onDidChange(refreshOnEvent));
 		}
-		context.subscriptions.push(git.onDidOpenRepository((repository) => context.subscriptions.push(repository.state.onDidChange(scheduleRefresh))));
+		// A cloned repository or an initialized submodule appears in the Git extension first.
+		context.subscriptions.push(
+			git.onDidOpenRepository((repository) => {
+				context.subscriptions.push(repository.state.onDidChange(refreshOnEvent));
+				scheduleRefresh(true);
+			}),
+			git.onDidCloseRepository(() => scheduleRefresh(true)),
+		);
 	}
 
 	void model.refresh(true);

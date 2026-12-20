@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
-import { basename, join, relative, resolve } from 'node:path';
+import { readdir, realpath } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitOptional, runGit } from './git';
 import { DEFAULT_SCAN_DEPTH, Repo } from './types';
 
@@ -86,12 +86,22 @@ async function gitDirsOf(path: string): Promise<GitDirs> {
 
 const isLinkedWorktree = (dirs: GitDirs): boolean => dirs.gitDir !== '' && dirs.gitDir !== dirs.commonDir;
 
-async function submoduleRepos(scanRoot: string, parent: Repo): Promise<Repo[]> {
-	const paths = (await readSubmodulePaths(parent.path)).map((path) => join(parent.path, path)).filter(isRepository);
+/** A submodule path from `.gitmodules` counts only when it resolves strictly inside its superproject. */
+async function isInside(parentPath: string, childPath: string): Promise<boolean> {
+	const [parent, child] = await Promise.all([realpath(parentPath).catch(() => ''), realpath(childPath).catch(() => '')]);
+	const fromParent = parent && child ? relative(parent, child) : '';
+	return fromParent !== '' && !fromParent.startsWith(`..${sep}`) && fromParent !== '..' && !isAbsolute(fromParent);
+}
+
+async function submoduleRepos(scanRoot: string, parent: Repo, visited: Set<string>): Promise<Repo[]> {
+	const candidates = (await readSubmodulePaths(parent.path)).map((path) => join(parent.path, path));
+	const inside = await Promise.all(candidates.map(async (path) => isRepository(path) && (await isInside(parent.path, path))));
+	const paths = candidates.filter((path, index) => inside[index] && !visited.has(path));
+	paths.forEach((path) => visited.add(path));
 	const nested = await Promise.all(
 		paths.map(async (path): Promise<Repo[]> => {
 			const repo: Repo = { name: nameFor(scanRoot, path), path, parent: parent.path };
-			return [repo, ...(await submoduleRepos(scanRoot, repo))];
+			return [repo, ...(await submoduleRepos(scanRoot, repo, visited))];
 		}),
 	);
 	return nested.flat();
@@ -104,16 +114,24 @@ async function submoduleRepos(scanRoot: string, parent: Repo): Promise<Repo[]> {
 export async function listRepos(scanRoot: string, options: ScanOptions = {}): Promise<Repo[]> {
 	const folders = await findRepositoryFolders(scanRoot, options.scanDepth ?? DEFAULT_SCAN_DEPTH, new Set(options.scanExcludes ?? []));
 	const topLevel = folders.map((path): Repo => ({ name: nameFor(scanRoot, path), path }));
-	const groups = await Promise.all(topLevel.map(async (repo) => [repo, ...(await submoduleRepos(scanRoot, repo))]));
+	const visited = new Set(folders);
+	const groups = await Promise.all(topLevel.map(async (repo) => [repo, ...(await submoduleRepos(scanRoot, repo, visited))]));
 	const dirs = new Map(await Promise.all(groups.flat().map(async (repo) => [repo.path, await gitDirsOf(repo.path)] as const)));
 	const mainCommonDirs = new Set([...dirs.values()].filter((entry) => !isLinkedWorktree(entry)).map((entry) => entry.commonDir));
 	const worktreeOfFoundRepo = (repo: Repo): boolean => isLinkedWorktree(dirs.get(repo.path)!) && mainCommonDirs.has(dirs.get(repo.path)!.commonDir);
 	return groups.filter(([first]) => !worktreeOfFoundRepo(first)).flat();
 }
 
-/** Lists the repositories of several start folders once each, in the order they were found. */
-export async function listWorkspaceRepos(starts: string[], options: ScanOptions = {}): Promise<Repo[]> {
-	const roots = [...new Set(await Promise.all(starts.map(findScanRoot)))];
-	const listed = (await Promise.all(roots.map((root) => listRepos(root, options)))).flat();
-	return [...new Map(listed.map((repo) => [repo.path, repo])).values()];
+/** Repositories of the workspace folders and the folders that could not be searched. */
+export interface WorkspaceRepos {
+	repos: Repo[];
+	errors: string[];
+}
+
+/** Lists the repositories of several start folders once each; a folder that fails does not hide the others. */
+export async function listWorkspaceRepos(starts: string[], options: ScanOptions = {}): Promise<WorkspaceRepos> {
+	const results = await Promise.allSettled(starts.map(async (start) => listRepos(await findScanRoot(start), options)));
+	const listed = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
+	const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []));
+	return { repos: [...new Map(listed.map((repo) => [repo.path, repo])).values()], errors };
 }

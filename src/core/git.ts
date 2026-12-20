@@ -36,10 +36,9 @@ export function runGitIn(context: GitContext, args: string[], input?: string): P
 				resolve({ code: exitCode, stdout: stdout ?? '', stderr: stderr || error.message });
 			},
 		);
-		if (input !== undefined) {
-			child.stdin?.on('error', () => undefined);
-			child.stdin?.end(input);
-		}
+		// Git reads standard input for some arguments, such as a file named `-`; an open pipe would make it wait forever.
+		child.stdin?.on('error', () => undefined);
+		child.stdin?.end(input);
 	});
 }
 

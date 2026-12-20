@@ -1,7 +1,10 @@
 import * as assert from 'assert';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
-import { run } from './gitFixture';
+import { contentUri, GitContentProvider } from '../extension/content';
+import { run, write } from './gitFixture';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 const REVIEW_PREFIX = 'Flat Review: ';
@@ -72,5 +75,27 @@ suite('extension', function () {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
 		await vscode.commands.executeCommand('flatReview.openSingleDiff');
 		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt (unstaged)');
+	});
+
+	test('keeps the same review tab when an edit changes only the line counts', async () => {
+		const path = join(superproject, 'app.txt');
+		const original = readFileSync(path, 'utf8');
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
+		const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+		try {
+			write(path, `${original}one more line\n`);
+			await api.model.refresh();
+			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab, tab);
+			assert.strictEqual(reviewTabs().length, 1);
+		} finally {
+			write(path, original);
+			await api.model.refresh();
+		}
+	});
+
+	test('reports a revision that cannot be read instead of showing an empty side', async () => {
+		const provider = new GitContentProvider();
+		await assert.rejects(Promise.resolve(provider.provideTextDocumentContent(contentUri(superproject, 'index', 'missing.txt'))), /Could not read missing\.txt/);
+		provider.dispose();
 	});
 });
