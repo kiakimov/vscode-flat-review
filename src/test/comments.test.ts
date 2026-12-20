@@ -1,0 +1,198 @@
+import * as assert from 'assert';
+import { join } from 'node:path';
+import * as vscode from 'vscode';
+import type { FlatReviewApi } from '../extension';
+import type { ReviewComment } from '../extension/comments';
+import { diffSides } from '../extension/content';
+import type { AddReviewCommentsResult, ReviewCommentInput, ReviewCommentsChange, ReviewCommentSink } from '../extension/varro';
+import { run } from './gitFixture';
+import { activateExtension } from './helpers';
+
+const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
+
+/** Stands in for Varro: records what Flat Review asks and answers as the test says. */
+class FakeVarro implements ReviewCommentSink {
+	readonly added: ReviewCommentInput[] = [];
+	readonly removed: string[] = [];
+	rejectWith: string | undefined;
+	installed = true;
+	readonly changes = new vscode.EventEmitter<ReviewCommentsChange>();
+	readonly onDidChange = this.changes.event;
+
+	available(): boolean {
+		return this.installed;
+	}
+
+	async add(items: ReviewCommentInput[]): Promise<AddReviewCommentsResult> {
+		this.added.push(...items);
+		const reason = this.rejectWith;
+		return reason ? { accepted: [], rejected: items.map(({ id }) => ({ id, reason })) } : { accepted: items.map(({ id }) => id), rejected: [] };
+	}
+
+	async remove(ids: string[]): Promise<void> {
+		this.removed.push(...ids);
+	}
+}
+
+suite('review comments', function () {
+	this.timeout(60_000);
+	let api: FlatReviewApi;
+	let varro: FakeVarro;
+
+	const fileRef = (path: string) => {
+		const ref = api.model.find(superproject, path);
+		assert.ok(ref, `${path} is not listed`);
+		return ref;
+	};
+	const workingUri = (path: string) => vscode.Uri.file(join(superproject, path));
+	const rangesOf = async (uri: vscode.Uri) => {
+		const ranges = await api.comments.commentingRanges(await vscode.workspace.openTextDocument(uri));
+		return ranges.map((range) => [range.start.line + 1, range.end.line + 1]);
+	};
+	/** Comments the lines as the comment box of a new thread does. */
+	const comment = async (uri: vscode.Uri, startLine: number, endLine: number, text: string): Promise<ReviewComment> => {
+		const thread = api.comments.controller.createCommentThread(uri, new vscode.Range(startLine - 1, 0, endLine - 1, 0), []);
+		await vscode.commands.executeCommand('flatReview.addComment', { thread, text });
+		const made = api.comments.all().find((candidate) => candidate.thread === thread);
+		assert.ok(made, 'no comment was made');
+		return made;
+	};
+
+	suiteSetup(async () => {
+		api = await activateExtension();
+	});
+
+	setup(() => {
+		varro = new FakeVarro();
+		api.comments.useSink(varro);
+	});
+
+	teardown(async () => {
+		for (const made of api.comments.all()) {
+			await vscode.commands.executeCommand('flatReview.deleteComment', made);
+		}
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+	});
+
+	test('offers comments on the hunks of each side of a diff', async () => {
+		const partial = fileRef('partial.txt').file;
+		const staged = diffSides(superproject, partial, 'staged');
+		const unstaged = diffSides(superproject, partial, 'unstaged');
+		assert.deepStrictEqual(await rangesOf(workingUri('app.txt')), [[1, 3]]);
+		assert.deepStrictEqual(await rangesOf(staged.original), [[1, 3]]);
+		assert.deepStrictEqual(await rangesOf(staged.modified), [[1, 3]]);
+		assert.deepStrictEqual(await rangesOf(unstaged.original), [[1, 3]]);
+		assert.deepStrictEqual(await rangesOf(workingUri('notes/日本語 file.txt')), [[1, 2]]);
+		assert.deepStrictEqual(await rangesOf(diffSides(superproject, fileRef('remove.txt').file, 'staged').original), [[1, 1]]);
+		// The empty side of a deleted file and a file without changes take no comments.
+		assert.deepStrictEqual(await rangesOf(diffSides(superproject, fileRef('remove.txt').file, 'staged').modified), []);
+		assert.deepStrictEqual(await rangesOf(workingUri('.gitmodules')), []);
+	});
+
+	test('offers no comments without Varro', async () => {
+		varro.installed = false;
+		assert.deepStrictEqual(await rangesOf(workingUri('app.txt')), []);
+	});
+
+	test('tells the diff and side of the index from the layer that shows it', () => {
+		const partial = fileRef('partial.txt').file;
+		const targetOf = (uri: vscode.Uri) => {
+			const target = api.comments.target(uri);
+			return target && [target.layer, target.side];
+		};
+		assert.deepStrictEqual(targetOf(diffSides(superproject, partial, 'staged').original), ['staged', 'old']);
+		assert.deepStrictEqual(targetOf(diffSides(superproject, partial, 'staged').modified), ['staged', 'new']);
+		assert.deepStrictEqual(targetOf(diffSides(superproject, partial, 'unstaged').original), ['unstaged', 'old']);
+		assert.deepStrictEqual(targetOf(workingUri('partial.txt')), ['unstaged', 'new']);
+		assert.deepStrictEqual(targetOf(diffSides(superproject, fileRef('new-name.txt').file, 'staged').original), ['staged', 'old']);
+	});
+
+	test('puts a comment with its diff lines in the chat draft without sending it', async () => {
+		const made = await comment(workingUri('app.txt'), 2, 2, 'Why a new line?');
+		assert.deepStrictEqual(varro.added, [
+			{
+				id: made.input.id,
+				repository: superproject,
+				path: join(superproject, 'app.txt'),
+				relativePath: 'app.txt',
+				side: 'new',
+				source: 'unstaged',
+				lineRanges: [{ startLine: 2, endLine: 2 }],
+				excerpt: '-beta\n+beta changed',
+				comment: 'Why a new line?',
+			},
+		]);
+		assert.strictEqual(made.label, 'In chat draft');
+		assert.strictEqual(made.thread.canReply, false);
+	});
+
+	test('quotes the old side of a staged change', async () => {
+		const partial = fileRef('partial.txt').file;
+		await comment(diffSides(superproject, partial, 'staged').original, 2, 2, 'Old text');
+		assert.deepStrictEqual([varro.added[0].source, varro.added[0].side, varro.added[0].excerpt], ['staged', 'old', '-two\n+two staged']);
+	});
+
+	test('replaces the comment in the chat draft after an edit', async () => {
+		const made = await comment(workingUri('app.txt'), 3, 3, 'First');
+		await vscode.commands.executeCommand('flatReview.editComment', made);
+		assert.strictEqual(made.mode, vscode.CommentMode.Editing);
+		made.body = 'Second';
+		await vscode.commands.executeCommand('flatReview.saveComment', made);
+		assert.deepStrictEqual(varro.added.map(({ id, comment: text }) => [id, text]), [
+			[made.input.id, 'First'],
+			[made.input.id, 'Second'],
+		]);
+		assert.strictEqual(made.mode, vscode.CommentMode.Preview);
+
+		await vscode.commands.executeCommand('flatReview.editComment', made);
+		made.body = 'Dropped';
+		await vscode.commands.executeCommand('flatReview.cancelEditComment', made);
+		assert.strictEqual(made.body, 'Second');
+		assert.strictEqual(varro.added.length, 2);
+	});
+
+	test('keeps a rejected comment to try again, and deletes it without asking Varro', async () => {
+		varro.rejectWith = 'Too large.';
+		const made = await comment(workingUri('app.txt'), 2, 2, 'Rejected');
+		assert.strictEqual(made.label, 'Not in chat');
+		varro.rejectWith = undefined;
+		await vscode.commands.executeCommand('flatReview.saveComment', made);
+		assert.strictEqual(made.label, 'In chat draft');
+
+		varro.rejectWith = 'Too large.';
+		const other = await comment(workingUri('app.txt'), 3, 3, 'Never in chat');
+		await vscode.commands.executeCommand('flatReview.deleteComment', other);
+		assert.deepStrictEqual(varro.removed, []);
+		assert.deepStrictEqual(api.comments.all(), [made]);
+	});
+
+	test('deletes a comment from the chat draft too', async () => {
+		const made = await comment(workingUri('app.txt'), 2, 2, 'Delete me');
+		await vscode.commands.executeCommand('flatReview.deleteComment', made);
+		assert.deepStrictEqual(varro.removed, [made.input.id]);
+		assert.deepStrictEqual(api.comments.all(), []);
+	});
+
+	test('a comment leaves the diff when Varro sends or drops it', async () => {
+		const sent = await comment(workingUri('app.txt'), 2, 2, 'Sent');
+		const dropped = await comment(workingUri('app.txt'), 3, 3, 'Dropped');
+		const kept = await comment(workingUri('notes/日本語 file.txt'), 1, 1, 'Kept');
+		varro.changes.fire({ ids: [sent.input.id, 'flat-review:unknown'], state: 'sent' });
+		varro.changes.fire({ ids: [dropped.input.id], state: 'removed' });
+		assert.deepStrictEqual(api.comments.all(), [kept]);
+		assert.deepStrictEqual(varro.removed, []);
+	});
+
+	test('a comment leaves the diff when its diff is gone, and stays in the chat draft', async () => {
+		await comment(workingUri('app.txt'), 2, 2, 'Outdated');
+		try {
+			run(superproject, 'add', 'app.txt');
+			await api.model.refresh();
+			assert.deepStrictEqual(api.comments.all(), []);
+			assert.deepStrictEqual(varro.removed, []);
+		} finally {
+			run(superproject, 'reset', '-q', '--', 'app.txt');
+			await api.model.refresh();
+		}
+	});
+});

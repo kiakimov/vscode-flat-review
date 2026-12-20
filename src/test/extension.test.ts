@@ -229,7 +229,7 @@ suite('extension', function () {
 
 	test('reports a revision that cannot be read instead of showing an empty side', async () => {
 		const provider = new GitContentProvider();
-		await assert.rejects(Promise.resolve(provider.provideTextDocumentContent(contentUri(superproject, 'index', 'missing.txt'))), /Could not read missing\.txt/);
+		await assert.rejects(Promise.resolve(provider.provideTextDocumentContent(contentUri(superproject, 'index', 'missing.txt', 'staged'))), /Could not read missing\.txt/);
 		provider.dispose();
 	});
 

@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
 import { excludeMatcher } from '../core/exclude';
+import { addedFileHunks, excerpt, hunkSpans, parseHunks, readHunks } from '../core/hunks';
 import { gitlinkPaths, parseRawNumstat } from '../core/patch';
 import { isWithin, toRepoPath } from '../core/paths';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
 import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
 import { parseBranchLine, parseStatus } from '../core/status';
-import { ChangedFile, RepoChanges, stageState } from '../core/types';
+import { ChangedFile, Layer, RepoChanges, stageState } from '../core/types';
 import { commitAll, createFixture, createFolderFixture, Fixture, FolderFixture, run, write } from './gitFixture';
 
 const fileOf = (changes: RepoChanges, path: string): ChangedFile => {
@@ -397,5 +398,86 @@ suite('core: staging', function () {
 		await unstageFile(fresh, fileOf(changes, 'x.txt'));
 		const [after] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
 		assert.deepStrictEqual(after.files.map((file) => [file.path, file.untracked]), [['x.txt', true]]);
+	});
+});
+
+suite('core: review comment hunks', function () {
+	this.timeout(60_000);
+
+	const patch = [
+		'diff --git a/a.txt b/a.txt',
+		'--- a/a.txt',
+		'+++ b/a.txt',
+		'@@ -1,4 +1,4 @@',
+		' one',
+		'-two',
+		'-three',
+		'+TWO',
+		'+THREE',
+		' four',
+		'@@ -10,2 +10,3 @@ section',
+		' ten',
+		'+added',
+		' eleven',
+		'\\ No newline at end of file',
+		'',
+	].join('\n');
+	const hunks = parseHunks(patch);
+	const noLine = () => undefined;
+
+	test('parseHunks numbers the lines of both sides', () => {
+		assert.deepStrictEqual(
+			hunks.map((hunk) => hunk.map((line) => `${line.marker}${line.old ?? '·'}/${line.new ?? '·'}`)),
+			[
+				[' 1/1', '-2/·', '-3/·', '+·/2', '+·/3', ' 4/4'],
+				[' 10/10', '+·/11', ' 11/12'],
+			],
+		);
+	});
+
+	test('hunkSpans gives the lines of each hunk on one side', () => {
+		assert.deepStrictEqual(hunkSpans(hunks, 'new'), [{ start: 1, end: 4 }, { start: 10, end: 12 }]);
+		assert.deepStrictEqual(hunkSpans(hunks, 'old'), [{ start: 1, end: 4 }, { start: 10, end: 11 }]);
+		assert.deepStrictEqual(hunkSpans(addedFileHunks('a\nb\n'), 'old'), []);
+	});
+
+	test('excerpt quotes the lines a changed line replaces', () => {
+		assert.strictEqual(excerpt(hunks, 'new', { start: 3, end: 3 }, noLine), '-two\n-three\n+THREE');
+		assert.strictEqual(excerpt(hunks, 'old', { start: 2, end: 2 }, noLine), '-two\n+TWO\n+THREE');
+		assert.strictEqual(excerpt(hunks, 'new', { start: 4, end: 4 }, noLine), ' four');
+	});
+
+	test('excerpt takes the lines between hunks from the document', () => {
+		const lineAt = (line: number) => `line ${line}`;
+		assert.strictEqual(excerpt(hunks, 'new', { start: 4, end: 11 }, lineAt), [' four', ' line 5', ' line 6', ' line 7', ' line 8', ' line 9', ' ten', '+added'].join('\n'));
+	});
+
+	test('excerpt is cut at 200 lines', () => {
+		const long = addedFileHunks(Array.from({ length: 300 }, (_, index) => `line ${index}`).join('\n'));
+		const lines = excerpt(long, 'new', { start: 1, end: 300 }, noLine).split('\n');
+		assert.deepStrictEqual([lines.length, lines.at(-1)], [201, '…']);
+	});
+
+	test('readHunks reads the staged, unstaged and untracked diffs of a file', async () => {
+		const base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-hunks-')));
+		try {
+			run(base, 'init', '-q', '-b', 'main');
+			write(join(base, 'a.txt'), 'one\ntwo\n');
+			write(join(base, 'old.txt'), 'kept\n');
+			commitAll(base, 'first');
+			write(join(base, 'a.txt'), 'one\nstaged\n');
+			run(base, 'add', 'a.txt');
+			write(join(base, 'a.txt'), 'one\nstaged\nunstaged\n');
+			run(base, 'mv', 'old.txt', 'new.txt');
+			write(join(base, 'new file.txt'), 'x\ny\n');
+			const changes = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
+			const lines = async (path: string, layer: Layer) => (await readHunks(base, fileOf(changes, path), layer)).flat().map((line) => `${line.marker}${line.text}`);
+			assert.deepStrictEqual(await lines('a.txt', 'staged'), [' one', '-two', '+staged']);
+			assert.deepStrictEqual(await lines('a.txt', 'unstaged'), [' one', ' staged', '+unstaged']);
+			assert.deepStrictEqual(await lines('new file.txt', 'unstaged'), ['+x', '+y']);
+			assert.deepStrictEqual(await lines('new.txt', 'staged'), []);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 });

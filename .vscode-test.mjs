@@ -29,7 +29,7 @@ export default defineConfig([
 	{
 		...shared,
 		label: 'superproject',
-		files: ['out/test/core.test.js', 'out/test/extension.test.js'],
+		files: ['out/test/core.test.js', 'out/test/extension.test.js', 'out/test/comments.test.js'],
 		workspaceFolder: superproject.superproject,
 		env: { FLAT_REVIEW_TEST_SUPERPROJECT: superproject.superproject },
 	},

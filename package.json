@@ -123,6 +123,38 @@
         "command": "flatReview.openSettings",
         "title": "Open Settings",
         "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.addComment",
+        "title": "Add to Chat",
+        "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.cancelNewComment",
+        "title": "Cancel",
+        "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.editComment",
+        "title": "Edit",
+        "category": "Flat Review",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "flatReview.deleteComment",
+        "title": "Delete",
+        "category": "Flat Review",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "flatReview.saveComment",
+        "title": "Save",
+        "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.cancelEditComment",
+        "title": "Cancel",
+        "category": "Flat Review"
       }
     ],
     "menus": {
@@ -253,6 +285,66 @@
         {
           "command": "flatReview.openFile",
           "when": "false"
+        },
+        {
+          "command": "flatReview.addComment",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.cancelNewComment",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.editComment",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.deleteComment",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.saveComment",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.cancelEditComment",
+          "when": "false"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "flatReview.addComment",
+          "group": "inline@1",
+          "when": "commentController == flatReview.comments && commentThreadIsEmpty"
+        },
+        {
+          "command": "flatReview.cancelNewComment",
+          "group": "inline@2",
+          "when": "commentController == flatReview.comments && commentThreadIsEmpty"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "flatReview.editComment",
+          "group": "inline@1",
+          "when": "commentController == flatReview.comments && comment == flatReview.comment"
+        },
+        {
+          "command": "flatReview.deleteComment",
+          "group": "inline@2",
+          "when": "commentController == flatReview.comments && comment == flatReview.comment"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "flatReview.saveComment",
+          "group": "inline@1",
+          "when": "commentController == flatReview.comments && comment == flatReview.comment"
+        },
+        {
+          "command": "flatReview.cancelEditComment",
+          "group": "inline@2",
+          "when": "commentController == flatReview.comments && comment == flatReview.comment"
         }
       ]
     },

@@ -9,7 +9,21 @@ For a partially staged file, the editor's `...` menu switches between both parts
 In the second view the file opens in the regular diff editor, and the same menu shows the staged or the unstaged part.
 The choice is saved as the `flatReview.partiallyStagedView` setting (`blocks` or `single`, default `blocks`).
 
-Planned: review comments on diff lines, sent to the [Varro](https://github.com/kiakimov/opencode-varro) chat composer.
+## Review comments
+
+Review comments go to the chat draft of [Varro](https://github.com/kiakimov/opencode-varro) (`koltyakov.varro`).
+Without Varro, the diffs offer no comments.
+
+1. In a diff, click `+` in the gutter of a changed hunk, or select lines and click `+`. Both sides of a diff take
+   comments, also the working file in a regular editor while it has unstaged changes.
+2. Type the comment and click **Add to Chat**. Varro attaches it to its chat draft with the file, the diff, the side,
+   the line numbers and the quoted diff lines. Nothing is sent: finish the prompt and send it in Varro.
+3. **Edit** and **Save** replace the comment in the chat draft. **Delete** removes it from the draft too.
+   A sent or queued message keeps its comments.
+
+A comment leaves the diff when Varro sends it, when it is removed from the chat draft, or when its diff no longer
+exists, for example after the file is staged. Comments are kept only in the window: after a reload they are still in
+the chat draft but no longer in the diffs.
 
 ## Recommended settings
 
@@ -52,6 +66,8 @@ Flat Review does not change them for you.
 - Flat Review lists the repositories it finds in the workspace folders and their submodules registered in `.gitmodules`.
   A standalone repository nested inside another repository is not listed; Git shows it as one untracked folder.
   Open such a repository as its own workspace folder to review it.
+- The chat draft keeps the line numbers and the quoted lines of a review comment as they were when it was added.
+  Edits of the file after that do not change them. The hunks of a file with unsaved edits come from the saved file.
 - Line counts of untracked files are computed without Git, so `.gitattributes` settings such as `binary` or `-diff`
   do not apply to them. A file with a NUL byte in its first 8000 bytes counts as binary, as in Git.
 

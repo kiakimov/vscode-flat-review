@@ -4,10 +4,12 @@ import { setGitBinary } from './core/git';
 import { discardUnstaged, stageFile, unstageFile } from './core/staging';
 import { Layer, stageState } from './core/types';
 import { CHANGES_VIEW_ID, ChangesNode, ChangesTreeProvider, FileNode } from './extension/changesTree';
+import { ReviewComment, ReviewComments } from './extension/comments';
 import { CONTENT_SCHEME, GitContentProvider } from './extension/content';
 import { ChangesModel, FileRef } from './extension/model';
 import { ReviewTab } from './extension/reviewTab';
 import { PARTIALLY_STAGED_VIEW, PartiallyStagedView, readSettings, SECTION } from './extension/settings';
+import { VarroSink } from './extension/varro';
 
 const AUTO_REFRESH_DELAY_MS = 1_000;
 
@@ -39,6 +41,7 @@ export interface FlatReviewApi {
 	tree: ChangesTreeProvider;
 	reviewTab: ReviewTab;
 	view: vscode.TreeView<ChangesNode>;
+	comments: ReviewComments;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<FlatReviewApi> {
@@ -52,6 +55,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	const reviewTab = new ReviewTab(model);
 	const view = vscode.window.createTreeView<ChangesNode>(CHANGES_VIEW_ID, { treeDataProvider: tree, manageCheckboxStateManually: true });
 	context.subscriptions.push(log, model, tree, content, reviewTab, view, vscode.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, content));
+	const varro = new VarroSink();
+	const comments = new ReviewComments(model, varro, log);
+	context.subscriptions.push(varro, comments);
 
 	context.subscriptions.push(model.onDidChange(({ repoPaths }) => {
 		content.refreshOpenDocuments(repoPaths);
@@ -130,6 +136,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		vscode.commands.executeCommand('vscode.open', vscode.Uri.file(join(repo.repo.path, file.path)), { preview: false });
 
 	register('flatReview.refresh', () => model.refresh(true));
+	register('flatReview.addComment', (reply: vscode.CommentReply) => comments.add(reply));
+	register('flatReview.cancelNewComment', (reply: vscode.CommentReply) => reply.thread.dispose());
+	register('flatReview.editComment', (comment: ReviewComment) => comments.edit(comment));
+	register('flatReview.saveComment', (comment: ReviewComment) => comments.save(comment));
+	register('flatReview.cancelEditComment', (comment: ReviewComment) => comments.cancelEdit(comment));
+	register('flatReview.deleteComment', (comment: ReviewComment) => comments.delete(comment));
 	register('flatReview.openFile', withTarget(openWorkingFile));
 	register('flatReview.openReview', withTarget((ref) => reviewTab.open(ref)));
 	register('flatReview.stageFile', withTarget(stage));
@@ -255,6 +267,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	}
 
 	void model.refresh(true);
-	return { model, tree, reviewTab, view };
+	return { model, tree, reviewTab, view, comments };
 }
 

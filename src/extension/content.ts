@@ -8,16 +8,26 @@ export const CONTENT_SCHEME = 'flat-review';
 /** Git revision a content URI reads: the last commit, the index, or nothing for a side that does not exist. */
 type Revision = 'HEAD' | 'index' | 'empty';
 
-interface ContentQuery {
+export interface ContentQuery {
 	repo: string;
 	revision: Revision;
 	path: string;
+	/**
+	 * The layer whose diff shows the URI. The index is a side of both layers; with the layer they are two documents,
+	 * so a review comment on the index knows its diff and side.
+	 */
+	layer: Layer;
 }
 
 /** A read-only URI with the file at a revision; its path is the working file's path so labels and languages match. */
-export function contentUri(repoPath: string, revision: Revision, path: string): vscode.Uri {
-	const query: ContentQuery = { repo: repoPath, revision, path };
+export function contentUri(repoPath: string, revision: Revision, path: string, layer: Layer): vscode.Uri {
+	const query: ContentQuery = { repo: repoPath, revision, path, layer };
 	return vscode.Uri.from({ scheme: CONTENT_SCHEME, path: join(repoPath, path), query: JSON.stringify(query) });
+}
+
+/** The query of a content URI. */
+export function contentQuery(uri: vscode.Uri): ContentQuery {
+	return JSON.parse(uri.query) as ContentQuery;
 }
 
 /** Serves `git show HEAD:path` and `git show :path` for the left and right sides of the diffs. */
@@ -26,7 +36,7 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
 	readonly onDidChange = this.changed.event;
 
 	async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-		const query = JSON.parse(uri.query) as ContentQuery;
+		const query = contentQuery(uri);
 		if (query.revision === 'empty') {
 			return '';
 		}
@@ -42,7 +52,7 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
 	/** Reloads the open revision documents of the repositories that were read again, because staging changes the index. */
 	refreshOpenDocuments(repoPaths: ReadonlySet<string>): void {
 		for (const document of vscode.workspace.textDocuments) {
-			if (document.uri.scheme === CONTENT_SCHEME && repoPaths.has((JSON.parse(document.uri.query) as ContentQuery).repo)) {
+			if (document.uri.scheme === CONTENT_SCHEME && repoPaths.has(contentQuery(document.uri).repo)) {
 				this.changed.fire(document.uri);
 			}
 		}
@@ -62,7 +72,7 @@ export interface DiffSides {
 /** Staged is HEAD ↔ index, unstaged is index ↔ working tree; a missing side is the `empty` revision. */
 export function diffSides(repoPath: string, file: ChangedFile, layer: Layer): { original: vscode.Uri; modified: vscode.Uri } {
 	const { original, modified } = layerSides(repoPath, file, layer);
-	const empty = contentUri(repoPath, 'empty', file.path);
+	const empty = contentUri(repoPath, 'empty', file.path, layer);
 	return { original: original ?? empty, modified: modified ?? empty };
 }
 
@@ -74,12 +84,12 @@ export function layerSides(repoPath: string, file: ChangedFile, layer: Layer): D
 	}
 	if (layer === 'staged') {
 		return {
-			original: change.status === 'added' ? undefined : contentUri(repoPath, 'HEAD', change.oldPath ?? file.path),
-			modified: change.status === 'deleted' ? undefined : contentUri(repoPath, 'index', file.path),
+			original: change.status === 'added' ? undefined : contentUri(repoPath, 'HEAD', change.oldPath ?? file.path, layer),
+			modified: change.status === 'deleted' ? undefined : contentUri(repoPath, 'index', file.path, layer),
 		};
 	}
 	return {
-		original: file.untracked || change.status === 'added' ? undefined : contentUri(repoPath, 'index', file.path),
+		original: file.untracked || change.status === 'added' ? undefined : contentUri(repoPath, 'index', file.path, layer),
 		modified: change.status === 'deleted' ? undefined : vscode.Uri.file(join(repoPath, file.path)),
 	};
 }

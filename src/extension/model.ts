@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises';
+import { relative, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { collectChanges } from '../core/collect';
 import { isWithin, PathAlias, toRepoPath } from '../core/paths';
@@ -86,6 +87,18 @@ export class ChangesModel implements vscode.Disposable {
 			chain.push(repo.path);
 		}
 		return chain;
+	}
+
+	/** The changed file at an absolute path in the working tree of its innermost repository. */
+	findPath(path: string): FileRef | undefined {
+		const [repoPath] = this.repoPathsFor(path);
+		if (repoPath === undefined) {
+			return undefined;
+		}
+		const relativePath = relative(repoPath, toRepoPath(path, this.aliases)).split(sep).join('/');
+		const repo = this.changes.find((candidate) => candidate.repo.path === repoPath);
+		const file = repo?.files.find((candidate) => (process.platform === 'win32' ? candidate.path.toLowerCase() === relativePath.toLowerCase() : candidate.path === relativePath));
+		return repo && file ? { repo, file } : undefined;
 	}
 
 	/** Whether the path is the root of a known repository. */
