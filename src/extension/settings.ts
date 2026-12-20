@@ -1,0 +1,26 @@
+import * as vscode from 'vscode';
+import { DEFAULT_SCAN_DEPTH } from '../core/types';
+
+export const SECTION = 'flatReview';
+
+/** User settings of Flat Review. */
+export interface Settings {
+	/** How many folders deep a workspace folder that is not a repository is searched. */
+	scanDepth: number;
+	/** Folder names the repository search does not enter. */
+	scanExcludes: string[];
+	/** Patterns of changed paths that are not listed. */
+	excludes: string[];
+	/** Whether saves, file changes and Git operations refresh the changes. */
+	autoRefresh: boolean;
+}
+
+export function readSettings(): Settings {
+	const config = vscode.workspace.getConfiguration(SECTION);
+	return {
+		scanDepth: config.get<number>('scanDepth', DEFAULT_SCAN_DEPTH),
+		scanExcludes: config.get<string[]>('scanExcludes', []),
+		excludes: config.get<string[]>('excludes', []),
+		autoRefresh: config.get<boolean>('autoRefresh', true),
+	};
+}

@@ -39,7 +39,193 @@
       "description": "Flat Review needs the repositories on a local disk to run git."
     }
   },
-  "contributes": {},
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "flatReview",
+          "title": "Flat Review",
+          "icon": "media/flat-review.svg"
+        }
+      ]
+    },
+    "views": {
+      "flatReview": [
+        {
+          "id": "flatReview.changes",
+          "name": "Changes",
+          "icon": "media/flat-review.svg",
+          "contextualTitle": "Flat Review"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "flatReview.refresh",
+        "title": "Refresh",
+        "category": "Flat Review",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "flatReview.openReview",
+        "title": "Open Changes",
+        "category": "Flat Review",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "flatReview.stageFile",
+        "title": "Stage File",
+        "category": "Flat Review",
+        "icon": "$(add)"
+      },
+      {
+        "command": "flatReview.unstageFile",
+        "title": "Unstage File",
+        "category": "Flat Review",
+        "icon": "$(remove)"
+      },
+      {
+        "command": "flatReview.discardFile",
+        "title": "Discard Unstaged Changes",
+        "category": "Flat Review",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "flatReview.openSingleDiff",
+        "title": "Open as Single Diff",
+        "category": "Flat Review",
+        "icon": "$(diff-single)"
+      },
+      {
+        "command": "flatReview.openSettings",
+        "title": "Open Settings",
+        "category": "Flat Review"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "flatReview.refresh",
+          "when": "view == flatReview.changes",
+          "group": "navigation@1"
+        },
+        {
+          "command": "flatReview.openSettings",
+          "when": "view == flatReview.changes",
+          "group": "1_settings@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "flatReview.discardFile",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\.(unstaged|partial)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "flatReview.openReview",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\./",
+          "group": "1_open@1"
+        },
+        {
+          "command": "flatReview.openSingleDiff",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\.(unstaged|staged|partial)/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "flatReview.stageFile",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\.(submodule-)?(unstaged|partial|conflicted)/",
+          "group": "2_stage@1"
+        },
+        {
+          "command": "flatReview.unstageFile",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\.(submodule-)?(staged|partial)/",
+          "group": "2_stage@2"
+        },
+        {
+          "command": "flatReview.discardFile",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\.(unstaged|partial)/",
+          "group": "3_discard@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "flatReview.stageFile",
+          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(unstaged|partial)$/",
+          "group": "navigation@-4"
+        },
+        {
+          "command": "flatReview.unstageFile",
+          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(staged|partial)$/",
+          "group": "navigation@-3"
+        },
+        {
+          "command": "flatReview.discardFile",
+          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab && flatReview.fileState =~ /^(unstaged|partial)$/",
+          "group": "navigation@-2"
+        },
+        {
+          "command": "flatReview.openSingleDiff",
+          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab",
+          "group": "navigation@-1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "flatReview.openReview",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.stageFile",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.unstageFile",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.discardFile",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.openSingleDiff",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Flat Review",
+      "properties": {
+        "flatReview.scanDepth": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 10,
+          "markdownDescription": "When a workspace folder is not in a Git repository, how many folders deep to search it for repositories."
+        },
+        "flatReview.scanExcludes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "markdownDescription": "Folder names that the repository search does not enter. `.git` and `node_modules` are never searched."
+        },
+        "flatReview.excludes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "markdownDescription": "Changed paths to hide. Without `/` a pattern matches any file or folder name (`*.lock`, `generated`); with `/` it matches the path in the repository (`src/gen/*`)."
+        },
+        "flatReview.autoRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "Refresh the changes after files are saved, created or deleted and after Git operations."
+        }
+      }
+    }
+  },
   "scripts": {
     "vscode:prepublish": "npm run package",
     "compile": "npm run check-types && npm run lint && node esbuild.js",

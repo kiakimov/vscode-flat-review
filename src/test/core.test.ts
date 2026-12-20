@@ -1,13 +1,15 @@
 import * as assert from 'assert';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
 import { matchesExclude } from '../core/exclude';
 import { parseRawNumstat } from '../core/patch';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
+import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
 import { parseBranchLine, parseStatus } from '../core/status';
 import { ChangedFile, RepoChanges, stageState } from '../core/types';
-import { createFixture, createFolderFixture, Fixture, FolderFixture, run, write } from './gitFixture';
+import { commitAll, createFixture, createFolderFixture, Fixture, FolderFixture, run, write } from './gitFixture';
 
 const fileOf = (changes: RepoChanges, path: string): ChangedFile => {
 	const file = changes.files.find((candidate) => candidate.path === path);
@@ -180,5 +182,71 @@ suite('core: folder of repositories', function () {
 	test('collects only the repositories with changes as changed', async () => {
 		const changes = await collectChanges(await listWorkspaceRepos([fixture.workspace]), { excludes: [] });
 		assert.deepStrictEqual(changes.filter((repo) => repo.files.length > 0).map((repo) => repo.repo.name), ['app']);
+	});
+});
+
+suite('core: staging', function () {
+	this.timeout(60_000);
+	let base: string;
+	let repo: string;
+
+	const changesOf = async (): Promise<RepoChanges> => (await collectChanges([{ name: 'repo', path: repo }], { excludes: [] }))[0];
+
+	setup(() => {
+		base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-staging-')));
+		repo = join(base, 'repo');
+		mkdirSync(repo);
+		run(repo, 'init', '-q', '-b', 'main');
+		write(join(repo, 'a.txt'), 'one\n');
+		write(join(repo, 'old.txt'), 'old\n');
+		commitAll(repo, 'first');
+	});
+
+	teardown(() => {
+		rmSync(base, { recursive: true, force: true });
+	});
+
+	test('stages and unstages a partial file without touching the working file', async () => {
+		write(join(repo, 'a.txt'), 'one\ntwo\n');
+		run(repo, 'add', 'a.txt');
+		write(join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+		await stageFile(repo, fileOf(await changesOf(), 'a.txt'));
+		assert.strictEqual(stageState(fileOf(await changesOf(), 'a.txt')), 'staged');
+		await unstageFile(repo, fileOf(await changesOf(), 'a.txt'));
+		assert.strictEqual(stageState(fileOf(await changesOf(), 'a.txt')), 'unstaged');
+		assert.strictEqual(readFileSync(join(repo, 'a.txt'), 'utf8'), 'one\ntwo\nthree\n');
+	});
+
+	test('unstages both paths of a staged rename', async () => {
+		run(repo, 'mv', 'old.txt', 'new.txt');
+		await unstageFile(repo, fileOf(await changesOf(), 'new.txt'));
+		const files = (await changesOf()).files.map((file) => [file.path, stageState(file), file.untracked]);
+		assert.deepStrictEqual(files, [['new.txt', 'unstaged', true], ['old.txt', 'unstaged', false]]);
+	});
+
+	test('discards the unstaged part and keeps the staged part', async () => {
+		write(join(repo, 'a.txt'), 'one\nstaged\n');
+		run(repo, 'add', 'a.txt');
+		write(join(repo, 'a.txt'), 'one\nstaged\nunstaged\n');
+		await discardUnstaged(repo, fileOf(await changesOf(), 'a.txt'));
+		assert.strictEqual(readFileSync(join(repo, 'a.txt'), 'utf8'), 'one\nstaged\n');
+		assert.strictEqual(stageState(fileOf(await changesOf(), 'a.txt')), 'staged');
+	});
+
+	test('refuses to discard an untracked file', async () => {
+		write(join(repo, 'new.txt'), 'new\n');
+		await assert.rejects(discardUnstaged(repo, fileOf(await changesOf(), 'new.txt')), StagingError);
+	});
+
+	test('unstages a file in a repository without commits', async () => {
+		const fresh = join(base, 'fresh');
+		mkdirSync(fresh);
+		run(fresh, 'init', '-q', '-b', 'main');
+		write(join(fresh, 'x.txt'), 'x\n');
+		run(fresh, 'add', 'x.txt');
+		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
+		await unstageFile(fresh, fileOf(changes, 'x.txt'));
+		const [after] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
+		assert.deepStrictEqual(after.files.map((file) => [file.path, file.untracked]), [['x.txt', true]]);
 	});
 });
