@@ -32,25 +32,29 @@ function countLines(content: Buffer): number {
 	return content.length > 0 && content[content.length - 1] !== NEWLINE ? lines + 1 : lines;
 }
 
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+
 /**
  * Counts the lines of an untracked file as an addition, as `git diff --numstat` would, without starting a Git
  * process for every file. Large files and files with a NUL byte are binary; a symbolic link is its one-line target.
+ * A file deleted since the status was read counts nothing; a file that cannot be read is marked unreadable.
  */
 async function untrackedChange(repoPath: string, path: string): Promise<LayerChange> {
-	const binary: LayerChange = { status: 'added', binary: true, additions: 0, deletions: 0 };
+	const added: LayerChange = { status: 'added', binary: false, additions: 0, deletions: 0 };
 	const fullPath = join(repoPath, path);
-	const fileStat = await lstat(fullPath).catch(() => undefined);
-	if (fileStat?.isSymbolicLink()) {
-		return { ...binary, binary: false, additions: 1 };
+	try {
+		const fileStat = await lstat(fullPath);
+		if (fileStat.isSymbolicLink()) {
+			return { ...added, additions: 1 };
+		}
+		if (!fileStat.isFile() || fileStat.size > UNTRACKED_SIZE_LIMIT) {
+			return { ...added, binary: true };
+		}
+		const content = await readFile(fullPath);
+		return content.subarray(0, BINARY_SNIFF_BYTES).includes(0) ? { ...added, binary: true } : { ...added, additions: countLines(content) };
+	} catch (error) {
+		return isMissing(error) ? added : { ...added, unreadable: true };
 	}
-	if (!fileStat?.isFile() || fileStat.size > UNTRACKED_SIZE_LIMIT) {
-		return binary;
-	}
-	const content = await readFile(fullPath).catch(() => undefined);
-	if (!content || content.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-		return binary;
-	}
-	return { ...binary, binary: false, additions: countLines(content) };
 }
 
 /** Used when Git reports a change in the status but no line counts, as for a mode change. */
@@ -99,7 +103,7 @@ function groupByPath(entries: StatusEntry[]): StatusEntry[][] {
 
 /** Collects the staged, unstaged and untracked changes of one repository. */
 async function collectRepoChanges(repo: Repo, submodulePaths: string[], options: CollectOptions): Promise<RepoChanges> {
-	const changes: RepoChanges = { repo, branch: '?', ahead: 0, behind: 0, files: [], excluded: [] };
+	const changes: RepoChanges = { repo, branch: '?', ahead: 0, behind: 0, files: [], excludedCount: 0 };
 	try {
 		const [statusOutput, stagedOutput, unstagedOutput] = await Promise.all([
 			git(repo.path, 'status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all', IGNORE_DIRTY_SUBMODULES),
@@ -121,7 +125,7 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
 				included.push(entry);
 			}
 		}
-		changes.excluded = [...excluded].sort();
+		changes.excludedCount = excluded.size;
 		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
 			file.unstaged = await untrackedChange(repo.path, file.path);

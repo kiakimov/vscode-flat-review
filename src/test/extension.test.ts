@@ -10,7 +10,6 @@ const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 const REVIEW_PREFIX = 'Flat Review: ';
 
 interface Node {
-	kind: 'repo' | 'file';
 	changes?: { repo: { name: string } };
 	ref?: { file: { path: string } };
 }
@@ -124,5 +123,30 @@ suite('extension', function () {
 		await api.model.refresh({ repoPaths: [library] });
 		assert.deepStrictEqual([...(await read)], [library]);
 		assert.strictEqual(api.model.changes.find((changes) => changes.repo.path === superproject), before);
+	});
+
+	test('knows when a deleted or renamed folder holds a repository', () => {
+		assert.ok(api.model.hasRepoWithin(join(superproject, 'libs')));
+		assert.ok(api.model.hasRepoWithin(superproject));
+		assert.ok(!api.model.hasRepoWithin(join(superproject, 'notes')));
+	});
+
+	test('merges refresh requests made while a refresh runs', async () => {
+		const library = join(superproject, 'libs', 'library');
+		const reads: string[][] = [];
+		const subscription = api.model.onDidChange(({ repoPaths }) => reads.push([...repoPaths].sort()));
+		try {
+			await Promise.all([
+				api.model.refresh({ repoPaths: [library] }),
+				api.model.refresh({ repoPaths: [superproject] }),
+				api.model.refresh({ repoPaths: [library] }),
+			]);
+			assert.deepStrictEqual(reads, [[library], [library, superproject].sort()]);
+			reads.length = 0;
+			await Promise.all([api.model.refresh({ repoPaths: [library] }), api.model.refresh(), api.model.refresh({ repoPaths: [library] })]);
+			assert.deepStrictEqual(reads, [[library], [library, superproject].sort()]);
+		} finally {
+			subscription.dispose();
+		}
 	});
 });

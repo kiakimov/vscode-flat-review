@@ -11,6 +11,8 @@ Planned: review comments on diff lines, sent to the [Varro](https://github.com/k
 - Flat Review lists the repositories it finds in the workspace folders and their submodules registered in `.gitmodules`.
   A standalone repository nested inside another repository is not listed; Git shows it as one untracked folder.
   Open such a repository as its own workspace folder to review it.
+- Line counts of untracked files are computed without Git, so `.gitattributes` settings such as `binary` or `-diff`
+  do not apply to them. A file with a NUL byte in its first 8000 bytes counts as binary, as in Git.
 
 ## Development
 

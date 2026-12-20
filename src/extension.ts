@@ -66,26 +66,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	/** A tree row passes its file; the editor toolbar passes the editor's resource, so the review tab's file is used. */
 	const targetOf = (arg: unknown): FileRef | undefined => (arg instanceof FileNode ? arg.ref : reviewTab.activeRef());
 
-	/** Runs Git actions one after another, then reads their repositories again once, also after a failure. */
-	const runGitActions = async (actions: { repoPath: string; run: () => Promise<void> }[]): Promise<void> => {
-		if (actions.length === 0) {
-			return;
+	/** Runs a Git action on one repository and reads that repository again, also after a failure. */
+	const runGitAction = async (repoPath: string, action: () => Promise<void>): Promise<void> => {
+		try {
+			await action();
+		} catch (error) {
+			void vscode.window.showErrorMessage(`Flat Review: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		for (const action of actions) {
-			try {
-				await action.run();
-			} catch (error) {
-				void vscode.window.showErrorMessage(`Flat Review: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-		await model.refresh({ repoPaths: actions.flatMap((action) => model.repoPathsFor(action.repoPath)) });
+		await model.refresh({ repoPaths: model.repoPathsFor(repoPath) });
 	};
-	const runGitAction = (repoPath: string, run: () => Promise<void>) => runGitActions([{ repoPath, run }]);
 
-	const stageAction = (ref: FileRef) => ({ repoPath: ref.repo.repo.path, run: () => stageFile(ref.repo.repo.path, ref.file) });
-	const unstageAction = (ref: FileRef) => ({ repoPath: ref.repo.repo.path, run: () => unstageFile(ref.repo.repo.path, ref.file) });
-	const stage = (ref: FileRef) => runGitActions([stageAction(ref)]);
-	const unstage = (ref: FileRef) => runGitActions([unstageAction(ref)]);
+	const stage = (ref: FileRef) => runGitAction(ref.repo.repo.path, () => stageFile(ref.repo.repo.path, ref.file));
+	const unstage = (ref: FileRef) => runGitAction(ref.repo.repo.path, () => unstageFile(ref.repo.repo.path, ref.file));
 
 	/** What a discard decision depends on; if it changes while the confirmation is open, the discard is cancelled. */
 	const discardKey = (file: FileRef['file']): string => JSON.stringify([file.untracked, file.conflicted, file.submodule, file.staged?.status, file.unstaged?.status]);
@@ -129,17 +121,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.openSingleDiff', withTarget((ref) => reviewTab.openSingleDiff(ref)));
 	register('flatReview.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`));
 
-	// Several checked rows are staged one after another and read again once.
-	context.subscriptions.push(view.onDidChangeCheckboxState((event) =>
-		runGitActions(event.items.flatMap(([node, state]) =>
-			node instanceof FileNode ? [state === vscode.TreeItemCheckboxState.Checked ? stageAction(node.ref) : unstageAction(node.ref)] : [],
-		)),
-	));
+	context.subscriptions.push(view.onDidChangeCheckboxState(async (event) => {
+		for (const [node, state] of event.items) {
+			if (node instanceof FileNode) {
+				await (state === vscode.TreeItemCheckboxState.Checked ? stage(node.ref) : unstage(node.ref));
+			}
+		}
+	}));
 
 	let refreshTimer: NodeJS.Timeout | undefined;
 	let queuedRescan = false;
 	/** Repositories waiting for the debounced refresh; `undefined` means all of them. */
 	let queuedRepos: Set<string> | undefined = new Set();
+	const cancelScheduledRefresh = () => {
+		clearTimeout(refreshTimer);
+		queuedRescan = false;
+		queuedRepos = new Set();
+	};
 	/** Debounces automatic refreshes of the given repositories, of all of them, or with a new repository search. */
 	const scheduleRefresh = (request: { rescan?: boolean; repoPaths?: string[] }) => {
 		if (!readSettings().autoRefresh) {
@@ -154,32 +152,43 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(() => {
 			const next = { rescan: queuedRescan, repoPaths: queuedRepos };
-			queuedRescan = false;
-			queuedRepos = new Set();
+			cancelScheduledRefresh();
 			void model.refresh(next);
 		}, AUTO_REFRESH_DELAY_MS);
 	};
 	/** A file event refreshes only the repositories of its files; files outside every repository change nothing. */
 	const refreshFiles = (uris: readonly vscode.Uri[]) => {
-		const repoPaths = uris.filter((uri) => uri.scheme === 'file').flatMap((uri) => model.repoPathsFor(uri.fsPath));
+		const files = uris.filter((uri) => uri.scheme === 'file').map((uri) => uri.fsPath);
+		const repoPaths = files.flatMap((path) => model.repoPathsFor(path));
 		if (repoPaths.length > 0) {
 			scheduleRefresh({ repoPaths });
 		}
 	};
-	/** A repository the Git extension knows but the search did not find is read with all the others. */
+	/** Deleting or renaming a folder with repositories in it, or a repository itself, changes the repository list. */
+	const refreshMovedFiles = (uris: readonly vscode.Uri[]) => {
+		if (uris.some((uri) => uri.scheme === 'file' && model.hasRepoWithin(uri.fsPath))) {
+			scheduleRefresh({ rescan: true });
+			return;
+		}
+		refreshFiles(uris);
+	};
+	/** A Git extension repository outside every known repository is read with all the others. */
 	const refreshRepository = (repository: GitRepositoryApi) => {
 		const repoPaths = model.repoPathsFor(repository.rootUri.fsPath);
-		scheduleRefresh(repoPaths[0] === repository.rootUri.fsPath ? { repoPaths } : {});
+		scheduleRefresh(repoPaths.length > 0 ? { repoPaths } : {});
 	};
 	const watchRepository = (repository: GitRepositoryApi) => repository.state.onDidChange(() => refreshRepository(repository));
 	context.subscriptions.push(
 		{ dispose: () => clearTimeout(refreshTimer) },
 		vscode.workspace.onDidSaveTextDocument((document) => refreshFiles([document.uri])),
 		vscode.workspace.onDidCreateFiles((event) => refreshFiles(event.files)),
-		vscode.workspace.onDidDeleteFiles((event) => refreshFiles(event.files)),
-		vscode.workspace.onDidRenameFiles((event) => refreshFiles(event.files.flatMap((file) => [file.oldUri, file.newUri]))),
+		vscode.workspace.onDidDeleteFiles((event) => refreshMovedFiles(event.files)),
+		vscode.workspace.onDidRenameFiles((event) => refreshMovedFiles(event.files.flatMap((file) => [file.oldUri, file.newUri]))),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration(SECTION)) {
+				if (!readSettings().autoRefresh) {
+					cancelScheduledRefresh();
+				}
 				void model.refresh(true);
 			}
 		}),

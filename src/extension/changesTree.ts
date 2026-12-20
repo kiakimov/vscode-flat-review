@@ -7,13 +7,11 @@ export const CHANGES_VIEW_ID = 'flatReview.changes';
 
 /** A repository row of the Changes view. */
 export class RepoNode {
-	readonly kind = 'repo';
 	constructor(readonly changes: RepoChanges) {}
 }
 
 /** A changed file row of the Changes view. */
 export class FileNode {
-	readonly kind = 'file';
 	constructor(readonly ref: FileRef) {}
 }
 
@@ -44,6 +42,9 @@ function statusLetter(file: ChangedFile): string {
 }
 
 function counts(change: LayerChange): string {
+	if (change.unreadable) {
+		return 'unreadable';
+	}
 	return change.binary ? 'binary' : `+${change.additions} −${change.deletions}`;
 }
 
@@ -87,8 +88,8 @@ function repoDescription(changes: RepoChanges): string {
 
 function repoTooltip(changes: RepoChanges): vscode.MarkdownString {
 	const lines = [`**${changes.repo.name}**`, changes.repo.path, `Branch: ${changes.branch}${changes.upstream ? ` → ${changes.upstream}` : ''}`];
-	if (changes.excluded.length > 0) {
-		lines.push(`Hidden by exclude patterns: ${changes.excluded.length}`);
+	if (changes.excludedCount > 0) {
+		lines.push(`Hidden by exclude patterns: ${changes.excludedCount}`);
 	}
 	if (changes.error) {
 		lines.push(`$(warning) ${changes.error}`);

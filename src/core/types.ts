@@ -24,6 +24,8 @@ export interface LayerChange {
 	binary: boolean;
 	additions: number;
 	deletions: number;
+	/** The file could not be read, so its line counts are unknown. */
+	unreadable?: boolean;
 }
 
 /** A changed file with its staged and unstaged parts; at least one part is present. */
@@ -49,8 +51,8 @@ export interface RepoChanges {
 	ahead: number;
 	behind: number;
 	files: ChangedFile[];
-	/** Changed paths hidden by the exclude patterns. */
-	excluded: string[];
+	/** How many changed paths the exclude patterns hide. */
+	excludedCount: number;
 	/** Why the changes of the repository could not be read. */
 	error?: string;
 }

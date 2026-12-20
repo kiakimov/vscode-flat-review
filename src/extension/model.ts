@@ -1,6 +1,7 @@
-import { sep } from 'node:path';
+import { realpath } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { collectChanges } from '../core/collect';
+import { isWithin, PathAlias, toRepoPath } from '../core/paths';
 import { listWorkspaceRepos } from '../core/repos';
 import { ChangedFile, Repo, RepoChanges } from '../core/types';
 import { readSettings } from './settings';
@@ -32,6 +33,8 @@ export class ChangesModel implements vscode.Disposable {
 	readonly onDidChange = this.changed.event;
 
 	private repos: Repo[] | undefined;
+	/** Workspace folders reached through a link, mapped to the real paths the repository list uses. */
+	private aliases: PathAlias[] = [];
 	private readonly latest = new Map<string, RepoChanges>();
 	private loop: Promise<void> | undefined;
 	private queued = false;
@@ -69,16 +72,26 @@ export class ChangesModel implements vscode.Disposable {
 		return repo && file ? { repo, file } : undefined;
 	}
 
-	/** The innermost known repository that contains the path, with its superprojects, which can see its commits move. */
+	/**
+	 * The innermost known repository that contains the path, with its superprojects, which can see its commits move.
+	 * The path may come from VS Code through a linked workspace folder.
+	 */
 	repoPathsFor(path: string): string[] {
+		const repoPath = toRepoPath(path, this.aliases);
 		const owner = (this.repos ?? [])
-			.filter((repo) => path === repo.path || path.startsWith(`${repo.path}${sep}`))
+			.filter((repo) => isWithin(repo.path, repoPath))
 			.reduce<Repo | undefined>((best, repo) => (!best || repo.path.length > best.path.length ? repo : best), undefined);
 		const chain: string[] = [];
 		for (let repo = owner; repo; repo = repo.parent ? this.repos?.find((candidate) => candidate.path === repo!.parent) : undefined) {
 			chain.push(repo.path);
 		}
 		return chain;
+	}
+
+	/** Whether a known repository is at the path or inside it, so deleting or renaming the path changes the list. */
+	hasRepoWithin(path: string): boolean {
+		const repoPath = toRepoPath(path, this.aliases);
+		return (this.repos ?? []).some((repo) => isWithin(repoPath, repo.path));
 	}
 
 	private async drain(): Promise<void> {
@@ -103,6 +116,7 @@ export class ChangesModel implements vscode.Disposable {
 			if (rescan || !this.repos) {
 				const folders = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file').map((folder) => folder.uri.fsPath);
 				const found = await listWorkspaceRepos(folders, { scanDepth: settings.scanDepth, scanExcludes: settings.scanExcludes });
+				this.aliases = await linkedFolders(folders);
 				this.repos = found.repos;
 				this.error = found.errors.length > 0 ? `Could not search: ${found.errors.join('; ')}` : undefined;
 				for (const error of found.errors) {
@@ -139,4 +153,10 @@ export class ChangesModel implements vscode.Disposable {
 	dispose(): void {
 		this.changed.dispose();
 	}
+}
+
+/** Git reports real paths, so workspace folders opened through a link need a translation for VS Code events. */
+async function linkedFolders(folders: string[]): Promise<PathAlias[]> {
+	const real = await Promise.all(folders.map((folder) => realpath(folder).catch(() => folder)));
+	return folders.flatMap((folder, index) => (real[index] !== folder ? [{ from: folder, to: real[index] }] : []));
 }

@@ -16,14 +16,15 @@ export interface ScanOptions {
 export class NoRepositoryError extends Error {}
 
 /**
- * Finds the folder the repositories are searched from: the outermost superproject of a repository,
+ * Finds the folder the repositories are searched from, as a real path: the outermost superproject of a repository,
  * or the folder itself when it is not in a repository or is ignored by the repository it is in.
  */
 export async function findScanRoot(start: string): Promise<string> {
-	const absolute = resolve(start);
-	if (!existsSync(absolute)) {
-		throw new NoRepositoryError(`${absolute} does not exist`);
+	if (!existsSync(resolve(start))) {
+		throw new NoRepositoryError(`${resolve(start)} does not exist`);
 	}
+	// Git reports real paths, so the folder is used by its real path too and every repository path has one form.
+	const absolute = await realpath(resolve(start));
 	const toplevel = await runGit(absolute, ['rev-parse', '--show-toplevel']);
 	if (toplevel.code !== 0) {
 		return absolute;

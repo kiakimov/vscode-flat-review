@@ -1,10 +1,11 @@
 import * as assert from 'assert';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
 import { excludeMatcher } from '../core/exclude';
 import { parseRawNumstat } from '../core/patch';
+import { isWithin, toRepoPath } from '../core/paths';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
 import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
 import { parseBranchLine, parseStatus } from '../core/status';
@@ -56,6 +57,15 @@ suite('core: parsing', () => {
 		assert.deepStrictEqual(parseBranchLine('## HEAD (no branch)'), { branch: '(detached)', ahead: 0, behind: 0 });
 		assert.deepStrictEqual(parseBranchLine('## topic...origin/topic [gone]'), { branch: 'topic', upstream: 'origin/topic', ahead: 0, behind: 0 });
 		assert.deepStrictEqual(parseBranchLine('## local'), { branch: 'local', upstream: undefined, ahead: 0, behind: 0 });
+	});
+
+	test('isWithin and toRepoPath compare whole path parts and translate linked folders', () => {
+		assert.ok(isWithin('/work/repo', '/work/repo'));
+		assert.ok(isWithin('/work/repo', '/work/repo/src/a.ts'));
+		assert.ok(!isWithin('/work/repo', '/work/repo-other/a.ts'));
+		assert.ok(isWithin('/work/repo/', '/work/repo/a.ts'));
+		assert.strictEqual(toRepoPath('/var/project/src/a.ts', [{ from: '/var/project', to: '/private/var/project' }]), '/private/var/project/src/a.ts');
+		assert.strictEqual(toRepoPath('/other/a.ts', [{ from: '/var/project', to: '/private/var/project' }]), '/other/a.ts');
 	});
 
 	test('excludeMatcher matches names without slash and paths with slash', () => {
@@ -136,7 +146,7 @@ suite('core: collecting changes', function () {
 	test('hides excluded paths and reports them', async () => {
 		const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: ['tests'] });
 		assert.ok(superproject.files.every((file) => !file.path.startsWith('tests/')));
-		assert.deepStrictEqual(superproject.excluded, ['tests/test_app.txt']);
+		assert.strictEqual(superproject.excludedCount, 1);
 	});
 
 	test('reports a repository that cannot be read without stopping the others', async () => {
@@ -179,6 +189,17 @@ suite('core: folder of repositories', function () {
 	test('respects the scan depth and the scan excludes', async () => {
 		assert.deepStrictEqual((await listRepos(fixture.workspace, { scanDepth: 1 })).map((repo) => repo.name), ['app', 'tools']);
 		assert.deepStrictEqual((await listRepos(fixture.workspace, { scanExcludes: ['notes'] })).map((repo) => repo.name), ['app', 'tools']);
+	});
+
+	test('lists the repositories of a folder opened through a link by their real paths', async () => {
+		const link = join(fixture.base, 'workspace-link');
+		symlinkSync(fixture.workspace, link, 'dir');
+		try {
+			const { repos } = await listWorkspaceRepos([link]);
+			assert.deepStrictEqual(repos.map((repo) => repo.path), [fixture.app, fixture.nested, fixture.tools]);
+		} finally {
+			rmSync(link);
+		}
 	});
 
 	test('keeps the repositories of the other folders when one folder cannot be searched', async () => {
@@ -258,14 +279,41 @@ suite('core: staging', function () {
 		assert.deepStrictEqual((await changesOf()).files, []);
 	});
 
-	test('counts untracked lines like git diff: no final newline, empty, binary and symbolic link', async () => {
+	test('counts untracked lines like git diff: no final newline, empty and binary', async () => {
 		write(join(repo, 'no-newline.txt'), 'one\ntwo');
 		write(join(repo, 'empty.txt'), '');
 		writeFileSync(join(repo, 'data.bin'), Buffer.from([0x61, 0x00, 0x0a]));
-		symlinkSync('a.txt', join(repo, 'link'));
 		const changes = await changesOf();
 		const counts = (path: string) => [fileOf(changes, path).unstaged?.binary, fileOf(changes, path).unstaged?.additions];
-		assert.deepStrictEqual([counts('no-newline.txt'), counts('empty.txt'), counts('data.bin'), counts('link')], [[false, 2], [false, 0], [true, 0], [false, 1]]);
+		assert.deepStrictEqual([counts('no-newline.txt'), counts('empty.txt'), counts('data.bin')], [[false, 2], [false, 0], [true, 0]]);
+	});
+
+	test('counts an untracked symbolic link as its one-line target', async function () {
+		try {
+			symlinkSync('a.txt', join(repo, 'link'));
+		} catch (error) {
+			// Windows creates links only with Developer Mode or the right privilege.
+			if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+				this.skip();
+			}
+			throw error;
+		}
+		const link = fileOf(await changesOf(), 'link').unstaged;
+		assert.deepStrictEqual([link?.binary, link?.additions], [false, 1]);
+	});
+
+	test('marks an untracked file that cannot be read instead of calling it binary', async function () {
+		if (process.platform === 'win32' || process.getuid?.() === 0) {
+			this.skip();
+		}
+		write(join(repo, 'secret.txt'), 'secret\n');
+		chmodSync(join(repo, 'secret.txt'), 0o000);
+		try {
+			const secret = fileOf(await changesOf(), 'secret.txt').unstaged;
+			assert.deepStrictEqual([secret?.unreadable, secret?.binary], [true, false]);
+		} finally {
+			chmodSync(join(repo, 'secret.txt'), 0o644);
+		}
 	});
 
 	test('counts an untracked file named "-" without reading standard input', async () => {
