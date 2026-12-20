@@ -20,8 +20,15 @@ this setting is on, so add it to your user settings:
 "diffEditor.hideUnchangedRegions.enabled": true
 ```
 
-The setting applies to every diff editor in VS Code, including the built-in Git diffs.
-Flat Review does not change it for you.
+In the inline diff view, the code action light bulb is drawn over the `+` and `−` signs next to the line numbers.
+This setting removes the signs in diff editors only; added and deleted lines keep their colors:
+
+```json
+"diffEditor.renderIndicators": false
+```
+
+Both settings apply to every diff editor in VS Code, including the built-in Git diffs.
+Flat Review does not change them for you.
 
 ## Limitations
 
