@@ -1,13 +1,17 @@
-import { stat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { excludeMatcher } from './exclude';
-import { git, runGit } from './git';
+import { git } from './git';
 import { mapLimited, PARALLEL_LIMIT } from './limit';
-import { parseNumstat, parseRawNumstat, PathChange } from './patch';
+import { parseRawNumstat, PathChange } from './patch';
 import { hasStagedChange, hasUnstagedChange, isConflicted, isUntracked, parseStatus, StatusEntry } from './status';
 import { ChangedFile, FileStatus, LayerChange, Repo, RepoChanges } from './types';
 
 const UNTRACKED_SIZE_LIMIT = 512 * 1024;
+// Git treats a file with a NUL byte in its first 8000 bytes as binary.
+const BINARY_SNIFF_BYTES = 8000;
+const NEWLINE = 0x0a;
+const byPath = new Intl.Collator();
 // Submodule content is reviewed in the submodule itself; the superproject shows only a moved submodule commit.
 const IGNORE_DIRTY_SUBMODULES = '--ignore-submodules=dirty';
 const DIFF_FLAGS = ['--no-color', '--no-ext-diff', '--no-textconv', IGNORE_DIRTY_SUBMODULES, '--raw', '--numstat', '-z'];
@@ -20,21 +24,33 @@ export interface CollectOptions {
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-async function isLargeFile(path: string): Promise<boolean> {
-	const fileStat = await stat(path).catch(() => undefined);
-	return fileStat?.isFile() === true && fileStat.size > UNTRACKED_SIZE_LIMIT;
+function countLines(content: Buffer): number {
+	let lines = 0;
+	for (let index = content.indexOf(NEWLINE); index !== -1; index = content.indexOf(NEWLINE, index + 1)) {
+		lines++;
+	}
+	return content.length > 0 && content[content.length - 1] !== NEWLINE ? lines + 1 : lines;
 }
 
-/** Counts the lines of an untracked file as an addition; large files are treated as binary. */
+/**
+ * Counts the lines of an untracked file as an addition, as `git diff --numstat` would, without starting a Git
+ * process for every file. Large files and files with a NUL byte are binary; a symbolic link is its one-line target.
+ */
 async function untrackedChange(repoPath: string, path: string): Promise<LayerChange> {
-	const added: LayerChange = { status: 'added', binary: true, additions: 0, deletions: 0 };
-	if (await isLargeFile(join(repoPath, path))) {
-		return added;
+	const binary: LayerChange = { status: 'added', binary: true, additions: 0, deletions: 0 };
+	const fullPath = join(repoPath, path);
+	const fileStat = await lstat(fullPath).catch(() => undefined);
+	if (fileStat?.isSymbolicLink()) {
+		return { ...binary, binary: false, additions: 1 };
 	}
-	// The `./` prefix keeps a file named `-` from being read as standard input.
-	const result = await runGit(repoPath, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--numstat', '-z', '--', '/dev/null', `./${path}`]);
-	const entry = parseNumstat(result.stdout)[0];
-	return entry ? { ...added, binary: entry.binary, additions: entry.additions, deletions: entry.deletions } : added;
+	if (!fileStat?.isFile() || fileStat.size > UNTRACKED_SIZE_LIMIT) {
+		return binary;
+	}
+	const content = await readFile(fullPath).catch(() => undefined);
+	if (!content || content.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+		return binary;
+	}
+	return { ...binary, binary: false, additions: countLines(content) };
 }
 
 /** Used when Git reports a change in the status but no line counts, as for a mode change. */
@@ -82,7 +98,7 @@ function groupByPath(entries: StatusEntry[]): StatusEntry[][] {
 }
 
 /** Collects the staged, unstaged and untracked changes of one repository. */
-export async function collectRepoChanges(repo: Repo, submodulePaths: string[], options: CollectOptions): Promise<RepoChanges> {
+async function collectRepoChanges(repo: Repo, submodulePaths: string[], options: CollectOptions): Promise<RepoChanges> {
 	const changes: RepoChanges = { repo, branch: '?', ahead: 0, behind: 0, files: [], excluded: [] };
 	try {
 		const [statusOutput, stagedOutput, unstagedOutput] = await Promise.all([
@@ -110,16 +126,20 @@ export async function collectRepoChanges(repo: Repo, submodulePaths: string[], o
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
 			file.unstaged = await untrackedChange(repo.path, file.path);
 		});
-		changes.files = files.sort((left, right) => left.path.localeCompare(right.path));
+		changes.files = files.sort((left, right) => byPath.compare(left.path, right.path));
 	} catch (error) {
 		changes.error = errorMessage(error);
 	}
 	return changes;
 }
 
-/** Collects the changes of every repository; a repository that fails reports its error and does not stop the others. */
-export async function collectChanges(repos: Repo[], options: CollectOptions): Promise<RepoChanges[]> {
+/**
+ * Collects the changes of the repositories, or of the `only` ones when given; a repository that fails reports its
+ * error and does not stop the others. The whole list is still needed to know which paths are submodules.
+ */
+export async function collectChanges(repos: Repo[], options: CollectOptions, only?: ReadonlySet<string>): Promise<RepoChanges[]> {
 	// Git reports paths with `/` on every platform.
 	const submodulesOf = (repo: Repo): string[] => repos.filter((child) => child.parent === repo.path).map((child) => relative(repo.path, child.path).split(sep).join('/'));
-	return mapLimited(repos, PARALLEL_LIMIT, (repo) => collectRepoChanges(repo, submodulesOf(repo), options));
+	const targets = only ? repos.filter((repo) => only.has(repo.path)) : repos;
+	return mapLimited(targets, PARALLEL_LIMIT, (repo) => collectRepoChanges(repo, submodulesOf(repo), options));
 }

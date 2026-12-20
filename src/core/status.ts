@@ -21,8 +21,6 @@ export interface BranchState {
 export interface RepoStatus {
 	branch: BranchState;
 	entries: StatusEntry[];
-	/** Untracked folders that Git does not open, such as an embedded repository that is not a submodule. */
-	opaqueFolders: string[];
 }
 
 export class StatusParseError extends Error {}
@@ -56,7 +54,6 @@ export function parseStatus(output: string): RepoStatus {
 	const records = output ? output.slice(0, -1).split('\0') : [];
 	let branch: BranchState = { branch: DETACHED, ahead: 0, behind: 0 };
 	const entries: StatusEntry[] = [];
-	const opaqueFolders: string[] = [];
 	for (let index = 0; index < records.length; index++) {
 		const record = records[index];
 		if (record.startsWith('## ')) {
@@ -68,8 +65,8 @@ export function parseStatus(output: string): RepoStatus {
 		}
 		const [x, y] = record;
 		const path = record.slice(3);
+		// An untracked folder Git does not open, such as an embedded repository that is not a submodule, is not a file.
 		if (x === '?' && y === '?' && path.endsWith('/')) {
-			opaqueFolders.push(path.slice(0, -1));
 			continue;
 		}
 		const hasSource = 'RC'.includes(x) || 'RC'.includes(y);
@@ -79,7 +76,7 @@ export function parseStatus(output: string): RepoStatus {
 		}
 		entries.push(oldPath ? { x, y, path, oldPath } : { x, y, path });
 	}
-	return { branch, entries, opaqueFolders };
+	return { branch, entries };
 }
 
 export const isUntracked = (entry: StatusEntry): boolean => entry.x === '?' && entry.y === '?';

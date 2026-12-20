@@ -37,5 +37,3 @@ export function excludeMatcher(patterns: string[]): (path: string) => boolean {
 		.flatMap((trimmed) => [globToRegExp(trimmed), globToRegExp(`${trimmed}/*`)]);
 	return (path) => byPath.some((matcher) => matcher.test(path)) || path.split('/').some((part) => byName.some((matcher) => matcher.test(part)));
 }
-
-export const matchesExclude = (path: string, patterns: string[]): boolean => excludeMatcher(patterns)(path);

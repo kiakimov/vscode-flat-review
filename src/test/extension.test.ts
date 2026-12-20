@@ -49,6 +49,12 @@ suite('extension', function () {
 		assert.ok(!files.some((path) => path?.startsWith('.vscode/')), files.join(', '));
 	});
 
+	test('shows the number of changed files on the view badge', () => {
+		const files = api.model.changes.reduce((count, changes) => count + changes.files.length, 0);
+		assert.ok(files > 0);
+		assert.strictEqual(api.view.badge?.value, files);
+	});
+
 	test('stages and unstages a file from its tree row', async () => {
 		await vscode.commands.executeCommand('flatReview.stageFile', fileNode('superproject', 'app.txt'));
 		assert.match(status(), /^M {2}app\.txt$/m);
@@ -97,5 +103,26 @@ suite('extension', function () {
 		const provider = new GitContentProvider();
 		await assert.rejects(Promise.resolve(provider.provideTextDocumentContent(contentUri(superproject, 'index', 'missing.txt'))), /Could not read missing\.txt/);
 		provider.dispose();
+	});
+
+	test('maps a file to its repository and the superprojects above it', () => {
+		const library = join(superproject, 'libs', 'library');
+		assert.deepStrictEqual(api.model.repoPathsFor(join(library, 'lib.txt')), [library, superproject]);
+		assert.deepStrictEqual(api.model.repoPathsFor(join(superproject, 'app.txt')), [superproject]);
+		assert.deepStrictEqual(api.model.repoPathsFor('/somewhere/else.txt'), []);
+	});
+
+	test('reads only the requested repository and keeps the others', async () => {
+		const library = join(superproject, 'libs', 'library');
+		const before = api.model.changes.find((changes) => changes.repo.path === superproject);
+		const read = new Promise<ReadonlySet<string>>((resolve) => {
+			const subscription = api.model.onDidChange(({ repoPaths }) => {
+				subscription.dispose();
+				resolve(repoPaths);
+			});
+		});
+		await api.model.refresh({ repoPaths: [library] });
+		assert.deepStrictEqual([...(await read)], [library]);
+		assert.strictEqual(api.model.changes.find((changes) => changes.repo.path === superproject), before);
 	});
 });

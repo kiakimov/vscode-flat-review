@@ -1,9 +1,9 @@
 import * as assert from 'assert';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
-import { matchesExclude } from '../core/exclude';
+import { excludeMatcher } from '../core/exclude';
 import { parseRawNumstat } from '../core/patch';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
 import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
@@ -35,7 +35,7 @@ suite('core: parsing', () => {
 		]);
 	});
 
-	test('parseStatus reads the branch, rename sources, untracked files and opaque folders', () => {
+	test('parseStatus reads the branch, rename sources and untracked files, and skips untracked folders', () => {
 		const output = ['## main...origin/main [ahead 2, behind 1]', 'MM a.txt', 'R  new\nname.txt', 'old.txt', '?? notes/x.txt', '?? embedded/', 'UU conflict.txt', ''].join('\0');
 		const status = parseStatus(output);
 		assert.deepStrictEqual(status.branch, { branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1 });
@@ -45,7 +45,6 @@ suite('core: parsing', () => {
 			{ x: '?', y: '?', path: 'notes/x.txt' },
 			{ x: 'U', y: 'U', path: 'conflict.txt' },
 		]);
-		assert.deepStrictEqual(status.opaqueFolders, ['embedded']);
 	});
 
 	test('parseStatus refuses truncated output', () => {
@@ -59,12 +58,15 @@ suite('core: parsing', () => {
 		assert.deepStrictEqual(parseBranchLine('## local'), { branch: 'local', upstream: undefined, ahead: 0, behind: 0 });
 	});
 
-	test('matchesExclude matches names without slash and paths with slash', () => {
-		assert.ok(matchesExclude('src/tests/a.ts', ['tests']));
-		assert.ok(matchesExclude('src/test_a.py', ['test_*']));
-		assert.ok(matchesExclude('module/tests/a.py', ['module/tests/*']));
-		assert.ok(!matchesExclude('src/contest.py', ['test_*']));
-		assert.ok(!matchesExclude('other/module/tests/a.py', ['module/tests/*']));
+	test('excludeMatcher matches names without slash and paths with slash', () => {
+		const isExcluded = excludeMatcher(['tests', 'test_*', '/module/tests/*']);
+		assert.ok(isExcluded('src/tests/a.ts'));
+		assert.ok(isExcluded('src/test_a.py'));
+		assert.ok(isExcluded('module/tests/a.py'));
+		assert.ok(isExcluded('module/tests'));
+		assert.ok(!isExcluded('src/contest.py'));
+		assert.ok(!excludeMatcher(['module/tests/*'])('other/module/tests/a.py'));
+		assert.ok(!excludeMatcher([])('anything'));
 	});
 });
 
@@ -254,6 +256,16 @@ suite('core: staging', function () {
 		assert.deepStrictEqual(files.map((file) => [stageState(file), file.staged?.status, file.unstaged?.status, file.untracked]), [['partial', 'deleted', 'added', true]]);
 		await unstageFile(repo, files[0]);
 		assert.deepStrictEqual((await changesOf()).files, []);
+	});
+
+	test('counts untracked lines like git diff: no final newline, empty, binary and symbolic link', async () => {
+		write(join(repo, 'no-newline.txt'), 'one\ntwo');
+		write(join(repo, 'empty.txt'), '');
+		writeFileSync(join(repo, 'data.bin'), Buffer.from([0x61, 0x00, 0x0a]));
+		symlinkSync('a.txt', join(repo, 'link'));
+		const changes = await changesOf();
+		const counts = (path: string) => [fileOf(changes, path).unstaged?.binary, fileOf(changes, path).unstaged?.additions];
+		assert.deepStrictEqual([counts('no-newline.txt'), counts('empty.txt'), counts('data.bin'), counts('link')], [[false, 2], [false, 0], [true, 0], [false, 1]]);
 	});
 
 	test('counts an untracked file named "-" without reading standard input', async () => {

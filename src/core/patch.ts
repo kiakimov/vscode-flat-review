@@ -4,7 +4,7 @@ const RAW_STATUS: Record<string, FileStatus> = { A: 'added', C: 'added', D: 'del
 const NUMSTAT_RECORD = /^(-|\d+)\t(-|\d+)\t(.*)$/s;
 
 /** Line counts of one file from `git diff --numstat -z`. */
-export interface NumstatEntry {
+interface NumstatEntry {
 	path: string;
 	oldPath?: string;
 	binary: boolean;
@@ -48,9 +48,6 @@ function readNumstatRecords(fields: string[], start: number): NumstatEntry[] {
 	}
 	return entries;
 }
-
-/** Parses `git diff --numstat -z`. */
-export const parseNumstat = (output: string): NumstatEntry[] => readNumstatRecords(output.split('\0'), 0);
 
 /** Parses `git diff --raw --numstat -z`: the raw records give the status, the numstat records the line counts. */
 export function parseRawNumstat(output: string): PathChange[] {

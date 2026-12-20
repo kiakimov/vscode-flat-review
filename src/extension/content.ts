@@ -39,10 +39,10 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
 		return result.stdout;
 	}
 
-	/** Reloads the open revision documents, because staging changes what the index holds. */
-	refreshOpenDocuments(): void {
+	/** Reloads the open revision documents of the repositories that were read again, because staging changes the index. */
+	refreshOpenDocuments(repoPaths: ReadonlySet<string>): void {
 		for (const document of vscode.workspace.textDocuments) {
-			if (document.uri.scheme === CONTENT_SCHEME) {
+			if (document.uri.scheme === CONTENT_SCHEME && repoPaths.has((JSON.parse(document.uri.query) as ContentQuery).repo)) {
 				this.changed.fire(document.uri);
 			}
 		}
