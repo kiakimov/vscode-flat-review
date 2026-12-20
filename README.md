@@ -7,6 +7,12 @@ Review comments go to the [Varro](https://github.com/kiakimov/opencode-varro) ch
 
 > Work in progress. The first release is not available yet.
 
+## Limitations
+
+- Flat Review lists the repositories it finds in the workspace folders and their submodules registered in `.gitmodules`.
+  A standalone repository nested inside another repository is not listed; Git shows it as one untracked folder.
+  Open such a repository as its own workspace folder to review it.
+
 ## Development
 
 | Task    | Command                                     |
