@@ -18,7 +18,9 @@ Without Varro, the diffs offer no comments.
    comments, also the working file in a regular editor while it has unstaged changes.
 2. Type the comment and click **Add to Chat**. Varro attaches it to its chat draft with the file, the diff, the side,
    the line numbers and the quoted diff lines. Nothing is sent: finish the prompt and send it in Varro.
-3. **Edit** and **Save** replace the comment in the chat draft. **Delete** removes it from the draft too.
+3. To comment on the whole file, click **Comment on File** (`+`) in the editor toolbar of the review tab, or use
+   **Comment on File** in the context menu of a file in the tree. This also works for a deleted or binary file.
+4. **Edit** and **Save** replace the comment in the chat draft. **Delete** removes it from the draft too.
    A sent or queued message keeps its comments.
 
 A comment leaves the diff when Varro sends it, when it is removed from the chat draft, or when the diff of its layer

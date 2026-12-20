@@ -49,7 +49,7 @@ suite('review comments', function () {
 	};
 	const workingUri = (path: string) => vscode.Uri.file(join(superproject, path));
 	const rangesOf = async (uri: vscode.Uri) => {
-		const ranges = await api.comments.commentingRanges(await vscode.workspace.openTextDocument(uri));
+		const { ranges = [] } = await api.comments.commentingRanges(await vscode.workspace.openTextDocument(uri));
 		return ranges.map((range) => [range.start.line + 1, range.end.line + 1]);
 	};
 	/** Comments the lines as the comment box of a new thread does; Varro may still be answering. */
@@ -288,5 +288,31 @@ suite('review comments', function () {
 		const thread = api.comments.controller.createCommentThread(workingUri('app.txt'), new vscode.Range(0, 0, 2, 0), []);
 		await vscode.commands.executeCommand('flatReview.addComment', { thread, text: 'Two lines' });
 		assert.deepStrictEqual(varro.added.map((input) => input.lineRanges), [[{ startLine: 1, endLine: 2 }]]);
+	});
+
+	test('comments on the whole file, also on the empty side of a deleted file', async () => {
+		const removed = diffSides(superproject, fileRef('remove.txt').file, 'staged').modified;
+		const document = await vscode.workspace.openTextDocument(removed);
+		assert.deepStrictEqual(await api.comments.commentingRanges(document), { enableFileComments: true, ranges: [] });
+		const thread = api.comments.controller.createCommentThread(removed, new vscode.Range(0, 0, 0, 0), []);
+		thread.range = undefined;
+		await vscode.commands.executeCommand('flatReview.addComment', { thread, text: 'Why delete it?' });
+		const [input] = varro.added;
+		assert.deepStrictEqual([input.source, input.side, input.lineRanges, input.excerpt, input.relativePath], ['staged', 'old', [], '', 'remove.txt']);
+		assert.strictEqual(api.comments.all()[0]?.thread.label, 'Staged change, whole file');
+	});
+
+	test('offers only comments on the whole file for a binary file', async () => {
+		const binary = join(superproject, 'image.bin');
+		write(binary, 'a\0b\n');
+		run(superproject, 'add', 'image.bin');
+		try {
+			await api.model.refresh();
+			const document = await vscode.workspace.openTextDocument(diffSides(superproject, fileRef('image.bin').file, 'staged').modified);
+			assert.deepStrictEqual(await api.comments.commentingRanges(document), { enableFileComments: true, ranges: [] });
+		} finally {
+			run(superproject, 'rm', '-q', '-f', 'image.bin');
+			await api.model.refresh();
+		}
 	});
 });

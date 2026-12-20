@@ -136,6 +136,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		vscode.commands.executeCommand('vscode.open', vscode.Uri.file(join(repo.repo.path, file.path)), { preview: false });
 
 	register('flatReview.refresh', () => model.refresh(true));
+	/** Opens the comment box of the whole file in the review tab, which a tree row opens first. */
+	register('flatReview.commentOnFile', async (arg: unknown) => {
+		const ref = targetOf(arg);
+		if (!ref) {
+			return;
+		}
+		if (arg instanceof FileNode) {
+			await reviewTab.open(ref);
+			await reviewTab.idle();
+		}
+		await vscode.commands.executeCommand('workbench.action.addComment', { fileComment: true });
+	});
 	register('flatReview.addComment', (reply: vscode.CommentReply) => comments.add(reply));
 	register('flatReview.cancelNewComment', (reply: vscode.CommentReply) => reply.thread.dispose());
 	register('flatReview.editComment', (comment: ReviewComment) => comments.edit(comment));

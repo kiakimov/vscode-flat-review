@@ -125,6 +125,12 @@
         "category": "Flat Review"
       },
       {
+        "command": "flatReview.commentOnFile",
+        "title": "Comment on File",
+        "category": "Flat Review",
+        "icon": "$(add)"
+      },
+      {
         "command": "flatReview.addComment",
         "title": "Add to Chat",
         "category": "Flat Review"
@@ -192,6 +198,11 @@
           "group": "1_open@2"
         },
         {
+          "command": "flatReview.commentOnFile",
+          "group": "1_open@3",
+          "when": "flatReview.canComment && view == flatReview.changes && viewItem =~ /^file\\./"
+        },
+        {
           "command": "flatReview.stageFile",
           "when": "view == flatReview.changes && viewItem =~ /^file\\.(submodule-)?(unstaged|partial|conflicted)/",
           "group": "2_stage@1"
@@ -208,6 +219,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "flatReview.commentOnFile",
+          "group": "navigation@-6",
+          "when": "flatReview.canComment && flatReview.reviewTab && (resourcePath in flatReview.reviewPaths || activeEditor == multiDiffEditor)"
+        },
         {
           "command": "flatReview.openFile",
           "when": "flatReview.reviewTab && resourceScheme == flat-review && resourcePath in flatReview.reviewPaths && flatReview.canOpenWorkingFile",
@@ -308,6 +324,10 @@
         },
         {
           "command": "flatReview.cancelEditComment",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.commentOnFile",
           "when": "false"
         }
       ],

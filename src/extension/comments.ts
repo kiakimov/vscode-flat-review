@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { DiffSide, excerpt, Hunk, hunkSpans, readHunks } from '../core/hunks';
-import { ChangedFile, Layer } from '../core/types';
+import { Layer, LayerChange } from '../core/types';
 import { CONTENT_SCHEME, contentQuery } from './content';
 import { ChangesModel, FileRef } from './model';
 import { ReviewCommentInput, ReviewCommentSink } from './varro';
@@ -16,8 +16,8 @@ interface CommentTarget {
 	side: DiffSide;
 }
 
-/** A conflict or a submodule has no line diff to comment on. */
-const hasLineDiff = (file: ChangedFile): boolean => !file.conflicted && !file.submodule;
+/** A comment on the whole file is on the side the file still has: the old one for a deleted file. */
+const fileSide = (change: LayerChange): DiffSide => (change.status === 'deleted' ? 'old' : 'new');
 
 /** The only comment of a thread, with the input Varro received, so a changed text replaces it in the chat draft. */
 export class ReviewComment implements vscode.Comment {
@@ -60,6 +60,7 @@ export class ReviewComments implements vscode.Disposable {
 	private readonly rangeProvider: vscode.CommentingRangeProvider = { provideCommentingRanges: (document) => this.commentingRanges(document) };
 	private sinkSubscription: vscode.Disposable;
 	private readonly modelSubscription: vscode.Disposable;
+	private readonly extensionsSubscription: vscode.Disposable;
 
 	constructor(
 		private readonly model: ChangesModel,
@@ -71,6 +72,13 @@ export class ReviewComments implements vscode.Disposable {
 		this.controller.commentingRangeProvider = this.rangeProvider;
 		this.sinkSubscription = sink.onDidChange(({ ids }) => ids.forEach((id) => this.forget(id)));
 		this.modelSubscription = model.onDidChange(({ repoPaths }) => void this.modelChanged(repoPaths));
+		this.extensionsSubscription = vscode.extensions.onDidChange(() => this.updateContext());
+		this.updateContext();
+	}
+
+	/** The Comment on File buttons show only when comments can go somewhere. */
+	private updateContext(): void {
+		void vscode.commands.executeCommand('setContext', 'flatReview.canComment', this.sink.available());
 	}
 
 	/** Replaces where the comments go; the extension tests use a fake instead of Varro. */
@@ -78,6 +86,7 @@ export class ReviewComments implements vscode.Disposable {
 		this.sinkSubscription.dispose();
 		this.sink = sink;
 		this.sinkSubscription = sink.onDidChange(({ ids }) => ids.forEach((id) => this.forget(id)));
+		this.updateContext();
 	}
 
 	/** The comments in the diffs now. */
@@ -90,17 +99,20 @@ export class ReviewComments implements vscode.Disposable {
 		await Promise.all(this.all().map((comment) => comment.queue));
 	}
 
-	/** The diff and side of a document, when it is a side of a current change with a line diff. */
+	/**
+	 * The diff and side of a document, when it is a side of a current change. The empty side of an added or deleted
+	 * file and a file without a line diff, such as a binary file or a submodule, take comments on the whole file only.
+	 */
 	target(uri: vscode.Uri): CommentTarget | undefined {
 		if (uri.scheme === 'file') {
 			const ref = this.model.findPath(uri.fsPath);
-			return ref?.file.unstaged && ref.file.unstaged.status !== 'deleted' && hasLineDiff(ref.file) ? { ref, layer: 'unstaged', side: 'new' } : undefined;
+			return ref?.file.unstaged && ref.file.unstaged.status !== 'deleted' ? { ref, layer: 'unstaged', side: 'new' } : undefined;
 		}
 		if (uri.scheme !== CONTENT_SCHEME) {
 			return undefined;
 		}
 		const query = contentQuery(uri);
-		if (query.revision === 'empty' || !query.layer) {
+		if (!query.layer) {
 			return undefined;
 		}
 		const { layer } = query;
@@ -111,26 +123,29 @@ export class ReviewComments implements vscode.Disposable {
 				? candidate.staged !== undefined && candidate.staged.status !== 'added' && (candidate.staged.oldPath ?? candidate.path) === query.path
 				: candidate[layer] !== undefined && candidate.path === query.path,
 		);
-		if (!repo || !file || !hasLineDiff(file)) {
+		if (!repo || !file) {
 			return undefined;
 		}
-		const side: DiffSide = query.revision === 'HEAD' || layer === 'unstaged' ? 'old' : 'new';
+		// The empty side is the right one of a deleted file and the left one of an added file.
+		const empty = query.revision === 'empty' && (file[layer]?.status === 'deleted' ? 'new' : 'old');
+		const side: DiffSide = empty || (query.revision === 'HEAD' || layer === 'unstaged' ? 'old' : 'new');
 		return { ref: { repo, file }, layer, side };
 	}
 
-	/** The hunks of a document's diff, with their context lines, take comments. */
-	async commentingRanges(document: vscode.TextDocument): Promise<vscode.Range[]> {
+	/** The hunks of a document's diff, with their context lines, take comments, and so does the whole file. */
+	async commentingRanges(document: vscode.TextDocument): Promise<vscode.CommentingRanges> {
 		const target = this.sink.available() ? this.target(document.uri) : undefined;
 		const hunks = target && (await this.currentHunks(target));
 		if (!target || !hunks) {
-			return [];
+			return { enableFileComments: false, ranges: [] };
 		}
 		// A range ends at the end of its last line: VS Code clips a selection to it, and a clipped end at the start of a
 		// line would leave that line out.
 		const lastLine = document.lineCount - 1;
-		return hunkSpans(hunks.hunks, target.side)
+		const ranges = hunkSpans(hunks.hunks, target.side)
 			.filter((span) => span.start - 1 <= lastLine)
 			.map((span) => new vscode.Range(new vscode.Position(span.start - 1, 0), document.lineAt(Math.min(span.end - 1, lastLine)).range.end));
+		return { enableFileComments: true, ranges };
 	}
 
 	/** Makes the comment of a new thread and puts it in the chat draft. */
@@ -138,15 +153,22 @@ export class ReviewComments implements vscode.Disposable {
 		if (!text.trim()) {
 			return;
 		}
-		const target = thread.range && this.target(thread.uri);
+		const target = this.target(thread.uri);
 		const [document, read] = target ? await Promise.all([vscode.workspace.openTextDocument(thread.uri), this.currentHunks(target)]) : [];
 		// The file may have changed while its diff was read; the target and the hunks are checked again after that.
 		const latest = this.target(thread.uri);
-		if (!target || !thread.range || !document || !read || !latest || latest.layer !== target.layer || latest.ref.file.path !== target.ref.file.path || !this.isCurrent(latest, read.pending)) {
-			void vscode.window.showWarningMessage('Flat Review: these lines are no longer part of a change. Open the diff again.');
+		if (!target || !document || !read || !latest || latest.layer !== target.layer || latest.ref.file.path !== target.ref.file.path || !this.isCurrent(latest, read.pending)) {
+			void vscode.window.showWarningMessage('Flat Review: this file is no longer part of a change. Open the diff again.');
 			return;
 		}
 		const { ref, layer, side } = latest;
+		const path = join(ref.repo.repo.path, ref.file.path);
+		const base = { repository: ref.repo.repo.path, path, relativePath: vscode.workspace.asRelativePath(path), source: layer, comment: text };
+		if (!thread.range) {
+			const input = { ...base, id: newId(), side: fileSide(ref.file[layer]!), lineRanges: [], excerpt: '' };
+			await this.start(input, thread, JSON.stringify(read.hunks), `${layerTitle(layer)} change, whole file`);
+			return;
+		}
 		// A selection of whole lines ends at the start of the next line, which is not selected.
 		const { start, end } = thread.range;
 		const span = { start: start.line + 1, end: end.line + (end.character === 0 && end.line > start.line ? 0 : 1) };
@@ -157,25 +179,20 @@ export class ReviewComments implements vscode.Disposable {
 			return;
 		}
 		const lineAt = (line: number) => (line <= document.lineCount ? document.lineAt(line - 1).text : undefined);
-		const path = join(ref.repo.repo.path, ref.file.path);
-		const input: ReviewCommentInput = {
-			id: `flat-review:${randomUUID()}`,
-			repository: ref.repo.repo.path,
-			path,
-			relativePath: vscode.workspace.asRelativePath(path),
-			side,
-			source: layer,
-			lineRanges: [{ startLine: span.start, endLine: span.end }],
-			excerpt: excerpt(read.hunks, side, span, lineAt),
-			comment: text,
-		};
-		const comment = new ReviewComment(input, thread, JSON.stringify(read.hunks));
+		const lineRanges = [{ startLine: span.start, endLine: span.end }];
+		const input = { ...base, id: newId(), side, lineRanges, excerpt: excerpt(read.hunks, side, span, lineAt) };
+		await this.start(input, thread, JSON.stringify(read.hunks), `${layerTitle(layer)} change, ${side} side`);
+	}
+
+	/** Shows the comment as the only one of its thread and puts it in the chat draft. */
+	private start(input: ReviewCommentInput, thread: vscode.CommentThread, snapshot: string, label: string): Promise<void> {
+		const comment = new ReviewComment(input, thread, snapshot);
 		this.comments.set(input.id, comment);
 		thread.comments = [comment];
 		thread.canReply = false;
-		thread.label = `${layer === 'staged' ? 'Staged' : 'Unstaged'} change, ${side} side`;
+		thread.label = label;
 		thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
-		await this.send(comment);
+		return this.send(comment);
 	}
 
 	edit(comment: ReviewComment): void {
@@ -350,9 +367,13 @@ export class ReviewComments implements vscode.Disposable {
 	dispose(): void {
 		this.sinkSubscription.dispose();
 		this.modelSubscription.dispose();
+		this.extensionsSubscription.dispose();
 		this.controller.dispose();
 	}
 }
+
+const newId = (): string => `flat-review:${randomUUID()}`;
+const layerTitle = (layer: Layer): string => (layer === 'staged' ? 'Staged' : 'Unstaged');
 
 function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
