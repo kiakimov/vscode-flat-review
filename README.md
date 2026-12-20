@@ -38,7 +38,8 @@ this setting is on, so add it to your user settings:
 "diffEditor.hideUnchangedRegions.enabled": true
 ```
 
-In the inline diff view, the code action light bulb is drawn over the `+` and `−` signs next to the line numbers.
+In the inline diff view, a deleted block shows a light bulb with **Copy deleted lines** next to the line numbers,
+over its `−` signs. VS Code always shows it there and has no setting for it.
 This setting removes the signs in diff editors only; added and deleted lines keep their colors:
 
 ```json

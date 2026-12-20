@@ -136,7 +136,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		vscode.commands.executeCommand('vscode.open', vscode.Uri.file(join(repo.repo.path, file.path)), { preview: false });
 
 	register('flatReview.refresh', () => model.refresh(true));
-	// An always disabled button with no icon: the gap between the Flat Review buttons and the built-in ones.
+	// An always disabled button with no icon: the gap between the Flat Review buttons and the built-in ones. Its title
+	// is a zero-width space, because VS Code shows the title as the tooltip and refuses an empty or blank title.
 	register('flatReview.toolbarGap', () => undefined);
 	register('flatReview.commentOnFile', withTarget((ref) => comments.commentOnFile(ref)));
 	register('flatReview.addComment', (reply: vscode.CommentReply) => comments.add(reply));

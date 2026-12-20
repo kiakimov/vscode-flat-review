@@ -164,7 +164,7 @@
       },
       {
         "command": "flatReview.toolbarGap",
-        "title": "Flat Review",
+        "title": "\u200b",
         "icon": "$(blank)",
         "enablement": "false"
       }
