@@ -125,6 +125,12 @@ suite('extension', function () {
 		assert.strictEqual(api.model.changes.find((changes) => changes.repo.path === superproject), before);
 	});
 
+	test('tells a known repository root from other paths', () => {
+		assert.ok(api.model.isRepoRoot(superproject));
+		assert.ok(api.model.isRepoRoot(join(superproject, 'libs', 'library')));
+		assert.ok(!api.model.isRepoRoot(join(superproject, 'libs')));
+	});
+
 	test('knows when a deleted or renamed folder holds a repository', () => {
 		assert.ok(api.model.hasRepoWithin(join(superproject, 'libs')));
 		assert.ok(api.model.hasRepoWithin(superproject));

@@ -4,21 +4,47 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { createFixture, write } = require('./out/test/gitFixture.js');
+const { createFixture, createFolderFixture, createSingleRepoFixture, write } = require('./out/test/gitFixture.js');
 
-const fixture = createFixture();
-// The fixture lives in the temporary folder; remove it when the test run ends, also after a failure.
-process.on('exit', () => rmSync(fixture.base, { recursive: true, force: true }));
-write(join(fixture.superproject, '.vscode', 'settings.json'), JSON.stringify({
+// Each run opens its own fixture, because the tests stage and edit files.
+const superproject = createFixture();
+const folder = createFolderFixture();
+const single = createSingleRepoFixture();
+// The fixtures live in the temporary folder; remove them when the test run ends, also after a failure.
+process.on('exit', () => {
+	for (const fixture of [superproject, folder, single]) {
+		rmSync(fixture.base, { recursive: true, force: true });
+	}
+});
+write(join(superproject.superproject, '.vscode', 'settings.json'), JSON.stringify({
 	'flatReview.excludes': ['.vscode'],
 }));
 
-export default defineConfig({
-	files: 'out/test/**/*.test.js',
-	workspaceFolder: fixture.superproject,
+const shared = {
 	launchArgs: ['--disable-workspace-trust', '--disable-extensions'],
-	env: {
-		FLAT_REVIEW_TEST_SUPERPROJECT: fixture.superproject,
-	},
 	mocha: { timeout: 60_000 },
-});
+};
+
+export default defineConfig([
+	{
+		...shared,
+		label: 'superproject',
+		files: ['out/test/core.test.js', 'out/test/extension.test.js'],
+		workspaceFolder: superproject.superproject,
+		env: { FLAT_REVIEW_TEST_SUPERPROJECT: superproject.superproject },
+	},
+	{
+		...shared,
+		label: 'folder',
+		files: 'out/test/folder.test.js',
+		workspaceFolder: folder.workspace,
+		env: { FLAT_REVIEW_TEST_WORKSPACE: folder.workspace },
+	},
+	{
+		...shared,
+		label: 'single',
+		files: 'out/test/singleRepo.test.js',
+		workspaceFolder: single.repo,
+		env: { FLAT_REVIEW_TEST_REPO: single.repo },
+	},
+]);

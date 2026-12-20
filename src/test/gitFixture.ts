@@ -94,3 +94,23 @@ export function createFolderFixture(): FolderFixture {
 	createRepository(join(workspace, 'node_modules', 'package'), { 'index.js': '\n' }, 'package: first');
 	return { base, workspace, app, tools, nested };
 }
+
+/** One repository without submodules: a modified, a staged, a partially staged and an untracked file. */
+export interface SingleRepoFixture {
+	base: string;
+	repo: string;
+}
+
+export function createSingleRepoFixture(): SingleRepoFixture {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-single-')));
+	const repo = join(base, 'service');
+	createRepository(repo, { 'modified.txt': 'one\n', 'staged.txt': 'one\n', 'partial.txt': 'one\ntwo\n' }, 'service: first');
+	write(join(repo, 'modified.txt'), 'one\nchanged\n');
+	write(join(repo, 'staged.txt'), 'one\nstaged\n');
+	run(repo, 'add', 'staged.txt');
+	write(join(repo, 'partial.txt'), 'one\ntwo staged\n');
+	run(repo, 'add', 'partial.txt');
+	write(join(repo, 'partial.txt'), 'one\ntwo staged\nthree unstaged\n');
+	write(join(repo, 'src', 'new.txt'), 'new\n');
+	return { base, repo };
+}

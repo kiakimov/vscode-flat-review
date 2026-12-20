@@ -198,11 +198,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		for (const repository of git.repositories) {
 			context.subscriptions.push(watchRepository(repository));
 		}
-		// A cloned repository or an initialized submodule appears in the Git extension first.
+		// A cloned repository or an initialized submodule appears in the Git extension first. At startup the Git
+		// extension also opens the repositories that are already listed; those are only read again.
 		context.subscriptions.push(
 			git.onDidOpenRepository((repository) => {
 				context.subscriptions.push(watchRepository(repository));
-				scheduleRefresh({ rescan: true });
+				const root = repository.rootUri.fsPath;
+				scheduleRefresh(model.isRepoRoot(root) ? { repoPaths: model.repoPathsFor(root) } : { rescan: true });
 			}),
 			git.onDidCloseRepository(() => scheduleRefresh({ rescan: true })),
 		);

@@ -88,6 +88,12 @@ export class ChangesModel implements vscode.Disposable {
 		return chain;
 	}
 
+	/** Whether the path is the root of a known repository. */
+	isRepoRoot(path: string): boolean {
+		const repoPath = toRepoPath(path, this.aliases);
+		return (this.repos ?? []).some((repo) => isWithin(repo.path, repoPath) && isWithin(repoPath, repo.path));
+	}
+
 	/** Whether a known repository is at the path or inside it, so deleting or renaming the path changes the list. */
 	hasRepoWithin(path: string): boolean {
 		const repoPath = toRepoPath(path, this.aliases);
