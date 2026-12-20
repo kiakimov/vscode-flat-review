@@ -316,6 +316,7 @@
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vscode-test",
+    "test:core": "npm run compile-tests && mocha --ui tdd out/test/core.test.js",
     "vsix": "vsce package --no-dependencies"
   },
   "devDependencies": {

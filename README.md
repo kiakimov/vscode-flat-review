@@ -61,7 +61,8 @@ Flat Review does not change them for you.
 | ------- | ------------------------------------------- |
 | Build   | `npm run compile`                           |
 | Watch   | `npm run watch` (or F5 in VS Code)          |
-| Tests   | `npm test` (needs no other VS Code running) |
+| Tests   | `npm test` (opens VS Code windows; needs no other VS Code running) |
+| Core tests | `npm run test:core` (Git and parsing only, without a VS Code window) |
 | Package | `npm run vsix`                              |
 
 ## License
