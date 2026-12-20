@@ -27,7 +27,24 @@ This setting removes the signs in diff editors only; added and deleted lines kee
 "diffEditor.renderIndicators": false
 ```
 
-Both settings apply to every diff editor in VS Code, including the built-in Git diffs.
+Two more settings make the diff gutter narrower:
+
+```json
+"diffEditor.hideOriginalLineNumbers": true,
+"diffEditor.renderGutterMenu": false
+```
+
+- `diffEditor.hideOriginalLineNumbers` hides the column of original line numbers in the inline diff view.
+  A narrow editor shows diffs inline, so this column appears next to the new line numbers.
+- `diffEditor.renderGutterMenu` hides the gutter with the revert arrow of each change.
+  VS Code shows this gutter only for an editable working file, so the unstaged block of a partially staged file
+  is otherwise wider than its staged block. Without it, **Revert Selected Ranges** in the editor's `...` menu
+  still reverts the selected lines.
+
+To keep both sides of a diff next to each other in a narrow editor, also add
+`"diffEditor.useInlineViewWhenSpaceIsLimited": false`.
+
+All these settings apply to every diff editor in VS Code, including the built-in Git diffs.
 Flat Review does not change them for you.
 
 ## Limitations
