@@ -57,6 +57,13 @@ export class ReviewTab implements vscode.Disposable {
 		return this.isActive() ? this.currentRef() : undefined;
 	}
 
+	/** Settles when no review tab is opening, so a command finishes only after the tab shows its result. */
+	async idle(): Promise<void> {
+		while (this.opening) {
+			await this.opening;
+		}
+	}
+
 	/** Opens the file; while a tab is opening, only the last request is opened after it. */
 	open(ref: FileRef): Promise<void> {
 		this.requested = ref;

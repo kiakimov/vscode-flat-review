@@ -74,6 +74,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 			void vscode.window.showErrorMessage(`Flat Review: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		await model.refresh({ repoPaths: model.repoPathsFor(repoPath) });
+		await reviewTab.idle();
 	};
 
 	const stage = (ref: FileRef) => runGitAction(ref.repo.repo.path, () => stageFile(ref.repo.repo.path, ref.file));

@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
-import { run } from './gitFixture';
+import { run, write } from './gitFixture';
 import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, reviewTabs, waitFor } from './helpers';
 
 // The workspace is one repository without submodules.
@@ -46,17 +46,30 @@ suite('single repository', function () {
 	});
 
 	test('stages the rest of a partial file from the review tab and keeps one tab', async () => {
-		await vscode.commands.executeCommand('flatReview.openReview', fileNode(api, 'service', 'partial.txt'));
-		await vscode.commands.executeCommand('flatReview.stageFile');
-		assert.strictEqual(statusOf('partial.txt'), 'M  partial.txt');
-		assert.strictEqual(reviewTabs().length, 1);
-		await vscode.commands.executeCommand('flatReview.unstageFile');
-		assert.strictEqual(statusOf('partial.txt'), ' M partial.txt');
+		try {
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode(api, 'service', 'partial.txt'));
+			await vscode.commands.executeCommand('flatReview.stageFile');
+			assert.strictEqual(statusOf('partial.txt'), 'M  partial.txt');
+			assert.strictEqual(reviewTabs().length, 1);
+			assert.strictEqual(api.reviewTab.activeRef()?.file.path, 'partial.txt');
+			await vscode.commands.executeCommand('flatReview.unstageFile');
+			assert.strictEqual(statusOf('partial.txt'), ' M partial.txt');
+		} finally {
+			// Put the partial staging of the fixture back for the other tests.
+			write(join(repo, 'partial.txt'), 'one\ntwo staged\n');
+			run(repo, 'add', 'partial.txt');
+			write(join(repo, 'partial.txt'), 'one\ntwo staged\nthree unstaged\n');
+			await vscode.commands.executeCommand('flatReview.refresh');
+		}
 	});
 
 	test('a save of a changed file updates its line counts', async () => {
-		const before = api.model.find(repo, 'modified.txt')?.file.unstaged as { additions: number } | undefined;
+		// The repository path comes from the model: Git may write it differently from the fixture on Windows.
+		const repoPath = api.model.changes[0].repo.path;
+		const additions = () => api.model.find(repoPath, 'modified.txt')?.file.unstaged?.additions;
+		const before = additions();
+		assert.strictEqual(before, 1);
 		await editAndSave(vscode.Uri.file(join(repo, 'modified.txt')), 'another line\n');
-		await waitFor(() => (api.model.find(repo, 'modified.txt')?.file.unstaged?.additions ?? 0) > (before?.additions ?? 0), 'the counts change after the save');
+		await waitFor(() => additions() === 2, 'the counts change after the save');
 	});
 });

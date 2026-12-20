@@ -12,7 +12,8 @@ export async function activateExtension(): Promise<FlatReviewApi> {
 	const extension = vscode.extensions.getExtension<FlatReviewApi>('kiakimov.flat-review');
 	assert.ok(extension, 'the extension is not installed');
 	const api = await extension.activate();
-	await api.model.refresh(true);
+	// The extension loads the changes on its own when it starts; the tests only wait for that.
+	await waitFor(() => api.model.loaded, 'the first load of the changes');
 	return api;
 }
 

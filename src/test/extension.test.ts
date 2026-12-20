@@ -5,35 +5,20 @@ import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { contentUri, GitContentProvider } from '../extension/content';
 import { run, write } from './gitFixture';
+import { activateExtension, filesOf, fileNode as nodeOf, repoNames, reviewTabs } from './helpers';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
-const REVIEW_PREFIX = 'Flat Review: ';
-
-interface Node {
-	changes?: { repo: { name: string } };
-	ref?: { file: { path: string } };
-}
 
 const status = (): string => run(superproject, 'status', '--porcelain=v1', '--', 'app.txt', 'partial.txt').trimEnd();
-const reviewTabs = (): vscode.Tab[] => vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.label.startsWith(REVIEW_PREFIX));
 
 suite('extension', function () {
 	this.timeout(60_000);
 	let api: FlatReviewApi;
 
-	const fileNode = (repoName: string, path: string): Node => {
-		const repo = (api.tree.getChildren() as Node[]).find((node) => node.changes?.repo.name === repoName);
-		assert.ok(repo, `${repoName} is not listed`);
-		const file = (api.tree.getChildren(repo as never) as Node[]).find((node) => node.ref?.file.path === path);
-		assert.ok(file, `${path} is not listed in ${repoName}`);
-		return file;
-	};
+	const fileNode = (repoName: string, path: string) => nodeOf(api, repoName, path);
 
 	suiteSetup(async () => {
-		const extension = vscode.extensions.getExtension<FlatReviewApi>('kiakimov.flat-review');
-		assert.ok(extension);
-		api = await extension.activate();
-		await api.model.refresh(true);
+		api = await activateExtension();
 	});
 
 	teardown(async () => {
@@ -41,9 +26,8 @@ suite('extension', function () {
 	});
 
 	test('lists only the changed repositories, with excluded paths hidden', () => {
-		const repos = (api.tree.getChildren() as Node[]).map((node) => node.changes?.repo.name);
-		assert.deepStrictEqual(repos, ['superproject', 'libs/library']);
-		const files = (api.tree.getChildren(api.tree.getChildren()[0]) as Node[]).map((node) => node.ref?.file.path);
+		assert.deepStrictEqual(repoNames(api), ['superproject', 'libs/library']);
+		const files = filesOf(api, 'superproject').map((node) => node.ref?.file.path);
 		assert.ok(files.includes('partial.txt'));
 		assert.ok(!files.some((path) => path?.startsWith('.vscode/')), files.join(', '));
 	});
