@@ -2,7 +2,7 @@ import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import { ChangedFile, Layer } from '../core/types';
 import { fileState } from './changesTree';
-import { contentUri, diffSides } from './content';
+import { diffSides, layerSides } from './content';
 import { ChangesModel, FileRef } from './model';
 
 const LAYER_ORDER: Layer[] = ['unstaged', 'staged'];
@@ -31,6 +31,8 @@ const openTabs = (): Set<vscode.Tab> => new Set(vscode.window.tabGroups.all.flat
  */
 export class ReviewTab implements vscode.Disposable {
 	private current: { repoPath: string; path: string; key: string } | undefined;
+	/** Both sides of the review diff, or nothing when the review tab is a multi-file diff editor. */
+	private sides: { original: string; modified: string } | undefined;
 	/** The tab this instance opened; other tabs are never closed or treated as the review tab. */
 	private tab: vscode.Tab | undefined;
 	private stale = false;
@@ -74,9 +76,19 @@ export class ReviewTab implements vscode.Disposable {
 	async openSingleDiff(ref: FileRef): Promise<void> {
 		const { repo, file } = ref;
 		const layer: Layer = file.unstaged ? 'unstaged' : 'staged';
-		const { original, modified } = diffSides(repo.repo.path, file, layer);
-		const empty = contentUri(repo.repo.path, 'empty', file.path);
-		await vscode.commands.executeCommand('vscode.diff', original ?? empty, modified ?? empty, `${basename(file.path)} (${layer})`, { preview: false });
+		const { original, modified } = diffSides(repo.repo.path, file, layer, true);
+		await vscode.commands.executeCommand('vscode.diff', original, modified, `${basename(file.path)} (${layer})`, { preview: false });
+	}
+
+	/**
+	 * Whether an editor toolbar command came from the review tab: a regular diff passes its right side; a multi-file
+	 * diff passes a source that only the multi-file diff editor knows, so only its kind can be checked.
+	 */
+	ownsEditorResource(resource: vscode.Uri): boolean {
+		if (!this.isActive()) {
+			return false;
+		}
+		return this.sides ? resource.toString() === this.sides.modified : this.tab?.input === undefined || !(this.tab.input instanceof vscode.TabInputTextDiff);
 	}
 
 	private async drainRequests(): Promise<void> {
@@ -106,7 +118,16 @@ export class ReviewTab implements vscode.Disposable {
 		}
 		const layers = presentLayers(file);
 		const previous = this.liveTab();
-		this.tab = layers.length === 1 ? await this.openDiff(ref, layers[0]) : await this.openBlocks(ref, layers);
+		const opened = layers.length === 1 ? await this.openDiff(ref, layers[0]) : await this.openBlocks(ref, layers);
+		if (!opened) {
+			// A tab that cannot be recognized, such as a special editor for images, is left to the user and not managed.
+			this.tab = undefined;
+			this.current = undefined;
+			this.sides = undefined;
+			return;
+		}
+		this.tab = opened.tab;
+		this.sides = opened.sides;
 		this.current = { repoPath, path: file.path, key: blocksKey(file) };
 		this.stale = false;
 		if (previous && previous !== this.tab) {
@@ -114,27 +135,28 @@ export class ReviewTab implements vscode.Disposable {
 		}
 	}
 
-	/** Opens one layer in a regular diff editor and returns its tab, found by the editor's right side. */
-	private async openDiff({ repo, file }: FileRef, layer: Layer): Promise<vscode.Tab | undefined> {
+	/** Opens one layer in a regular diff editor and returns its tab, found by both sides wherever the focus went. */
+	private async openDiff({ repo, file }: FileRef, layer: Layer): Promise<{ tab: vscode.Tab; sides: { original: string; modified: string } } | undefined> {
 		const { original, modified } = diffSides(repo.repo.path, file, layer);
-		const empty = contentUri(repo.repo.path, 'empty', file.path);
-		const right = modified ?? empty;
+		const sides = { original: original.toString(), modified: modified.toString() };
 		const title = `${basename(file.path)}${layer === 'staged' ? ' (staged)' : ''} — ${repo.repo.name}`;
-		await vscode.commands.executeCommand('vscode.diff', original ?? empty, right, title, { preview: false });
-		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
-		return active?.input instanceof vscode.TabInputTextDiff && active.input.modified.toString() === right.toString() ? active : undefined;
+		await vscode.commands.executeCommand('vscode.diff', original, modified, title, { preview: false });
+		const tab = [...openTabs()].find(
+			(candidate) => candidate.input instanceof vscode.TabInputTextDiff && candidate.input.original.toString() === sides.original && candidate.input.modified.toString() === sides.modified,
+		);
+		return tab ? { tab, sides } : undefined;
 	}
 
 	/** Opens both layers as blocks of a multi-file diff editor and returns its tab, found by its title. */
-	private async openBlocks({ repo, file }: FileRef, layers: Layer[]): Promise<vscode.Tab | undefined> {
+	private async openBlocks({ repo, file }: FileRef, layers: Layer[]): Promise<{ tab: vscode.Tab; sides: undefined } | undefined> {
 		const resources = layers.map((layer) => {
-			const { original, modified } = diffSides(repo.repo.path, file, layer);
+			const { original, modified } = layerSides(repo.repo.path, file, layer);
 			return [vscode.Uri.file(join(repo.repo.path, file.path)), original, modified];
 		});
 		const title = `${basename(file.path)} — ${repo.repo.name}`;
 		await vscode.commands.executeCommand('vscode.changes', title, resources);
 		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
-		return active?.label.startsWith(title) ? active : undefined;
+		return active?.label.startsWith(title) ? { tab: active, sides: undefined } : undefined;
 	}
 
 	private liveTab(): vscode.Tab | undefined {
@@ -162,6 +184,7 @@ export class ReviewTab implements vscode.Disposable {
 				const tab = this.liveTab();
 				this.current = undefined;
 				this.tab = undefined;
+				this.sides = undefined;
 				if (tab) {
 					await this.closeTab(tab);
 				}
@@ -184,6 +207,7 @@ export class ReviewTab implements vscode.Disposable {
 		if (this.current && !this.liveTab()) {
 			this.current = undefined;
 			this.tab = undefined;
+			this.sides = undefined;
 		}
 		const ref = this.currentRef();
 		if (this.stale && ref && this.isActive()) {
@@ -198,6 +222,8 @@ export class ReviewTab implements vscode.Disposable {
 		const active = ref !== undefined && this.isActive();
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewTab', active);
 		await vscode.commands.executeCommand('setContext', 'flatReview.fileState', active ? fileState(ref.file) : '');
+		// Editor actions can show in every editor group; the buttons are limited to the editor of the reviewed file.
+		await vscode.commands.executeCommand('setContext', 'flatReview.reviewPaths', active && this.sides ? [vscode.Uri.parse(this.sides.modified).fsPath] : []);
 	}
 
 	dispose(): void {

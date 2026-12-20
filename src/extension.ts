@@ -63,8 +63,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 
 	const register = (command: string, callback: (...args: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(command, callback));
 
-	/** A tree row passes its file; the editor toolbar passes the editor's resource, so the review tab's file is used. */
-	const targetOf = (arg: unknown): FileRef | undefined => (arg instanceof FileNode ? arg.ref : reviewTab.activeRef());
+	/**
+	 * A tree row passes its file. The editor toolbar passes its editor's resource; the review tab's file is used only
+	 * when that resource belongs to the review tab, so a button in another editor group never acts on the review.
+	 */
+	const targetOf = (arg: unknown): FileRef | undefined => {
+		if (arg instanceof FileNode) {
+			return arg.ref;
+		}
+		if (arg instanceof vscode.Uri && !reviewTab.ownsEditorResource(arg)) {
+			return undefined;
+		}
+		return reviewTab.activeRef();
+	};
 
 	/** Runs a Git action on one repository and reads that repository again, also after a failure. */
 	const runGitAction = async (repoPath: string, action: () => Promise<void>): Promise<void> => {

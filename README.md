@@ -1,8 +1,9 @@
 # Flat Review
 
 Review uncommitted changes in VS Code across every repository and submodule in a folder.
-Flat Review lists the changed repositories and their files, opens each file in the native multi-file diff editor,
-and stages, unstages or discards changes from the editor toolbar.
+Flat Review lists the changed repositories and their files and opens a file in the native diff editor, where its
+working copy stays editable. A partially staged file opens in the multi-file diff editor with its unstaged and staged
+parts as two blocks. The editor toolbar stages, unstages or discards the file.
 
 Planned: review comments on diff lines, sent to the [Varro](https://github.com/kiakimov/opencode-varro) chat composer.
 

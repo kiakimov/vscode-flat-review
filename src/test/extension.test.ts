@@ -45,32 +45,66 @@ suite('extension', function () {
 		assert.match(status(), /^ M app\.txt$/m);
 	});
 
+	/** Puts the partial staging of the fixture back for the other tests. */
+	const restorePartial = async () => {
+		write(join(superproject, 'partial.txt'), 'one\ntwo staged\nthree\n');
+		run(superproject, 'add', 'partial.txt');
+		write(join(superproject, 'partial.txt'), 'one\ntwo staged\nthree unstaged\n');
+		await api.model.refresh();
+	};
+
 	test('keeps one review tab and stages its file from the editor toolbar', async () => {
-		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
-		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
-		assert.deepStrictEqual(openTabs().length, 1, vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => tab.label)).join(', '));
-		assert.strictEqual(api.reviewTab.currentRef()?.file.path, 'partial.txt');
-
-		await vscode.commands.executeCommand('flatReview.stageFile', vscode.Uri.parse('multi-diff-editor:any'));
-		assert.match(status(), /^M {2}partial\.txt$/m);
-		assert.strictEqual(api.reviewTab.currentRef()?.file.staged !== undefined && api.reviewTab.currentRef()?.file.unstaged === undefined, true);
-		assert.strictEqual(openTabs().length, 1);
-
 		try {
-			await vscode.commands.executeCommand('flatReview.unstageFile');
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+			assert.deepStrictEqual(openTabs().length, 1, vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => tab.label)).join(', '));
+			assert.strictEqual(api.reviewTab.currentRef()?.file.path, 'partial.txt');
+
+			await vscode.commands.executeCommand('flatReview.stageFile', vscode.Uri.parse('multi-diff-editor:any'));
+			assert.match(status(), /^M {2}partial\.txt$/m);
+			assert.strictEqual(api.reviewTab.currentRef()?.file.staged !== undefined && api.reviewTab.currentRef()?.file.unstaged === undefined, true);
+			assert.strictEqual(openTabs().length, 1);
+
+			// The file is now staged only: the review shows the index against HEAD in a regular diff.
+			const staged = activeTextDiff();
+			assert.deepStrictEqual([staged?.original.scheme, staged?.modified.scheme], ['flat-review', 'flat-review']);
+			assert.deepStrictEqual([JSON.parse(staged!.original.query).revision, JSON.parse(staged!.modified.query).revision], ['HEAD', 'index']);
+			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'partial.txt (staged) — superproject');
+
+			await vscode.commands.executeCommand('flatReview.unstageFile', staged!.modified);
 			assert.match(status(), /^ M partial\.txt$/m);
 		} finally {
-			// Put the partial staging of the fixture back for the other tests.
-			write(join(superproject, 'partial.txt'), 'one\ntwo staged\nthree\n');
-			run(superproject, 'add', 'partial.txt');
-			write(join(superproject, 'partial.txt'), 'one\ntwo staged\nthree unstaged\n');
-			await api.model.refresh();
+			await restorePartial();
 		}
+	});
+
+	test('ignores a toolbar command from an editor that is not the review tab', async () => {
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
+		await vscode.commands.executeCommand('flatReview.stageFile', vscode.Uri.file(join(superproject, 'new-name.txt')));
+		assert.match(status(), /^ M app\.txt$/m);
+	});
+
+	test('shows a deleted file against an empty right side', async () => {
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'remove.txt'));
+		const diff = activeTextDiff();
+		assert.deepStrictEqual([JSON.parse(diff!.original.query).revision, JSON.parse(diff!.modified.query).revision], ['HEAD', 'empty']);
+		assert.strictEqual(api.reviewTab.activeRef()?.file.path, 'remove.txt');
+	});
+
+	test('keeps a separately opened single diff when the review moves to another file', async () => {
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+		await vscode.commands.executeCommand('flatReview.openSingleDiff');
+		const single = vscode.window.tabGroups.activeTabGroup.activeTab;
+		assert.strictEqual(JSON.parse(activeTextDiff()!.original.query).standalone, true);
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'remove.txt'));
+		assert.ok(openTabs().includes(single!), openTabs().map((tab) => tab.label).join(', '));
 	});
 
 	test('opens a file changed in one layer in a regular diff editor with the working file on the right', async () => {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
-		assert.strictEqual(activeTextDiff()?.modified.fsPath, join(superproject, 'app.txt'));
+		assert.strictEqual(activeTextDiff()?.modified.toString(), vscode.Uri.file(join(superproject, 'app.txt')).toString());
+		assert.strictEqual(JSON.parse(activeTextDiff()!.original.query).revision, 'index');
 		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt — superproject');
 	});
 

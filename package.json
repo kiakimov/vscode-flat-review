@@ -153,17 +153,17 @@
       "editor/title": [
         {
           "command": "flatReview.stageFile",
-          "when": "flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(unstaged|partial)$/",
+          "when": "flatReview.reviewTab && (resourcePath in flatReview.reviewPaths || activeEditor == multiDiffEditor) && flatReview.fileState =~ /^(submodule-)?(unstaged|partial)$/",
           "group": "navigation@-4"
         },
         {
           "command": "flatReview.unstageFile",
-          "when": "flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(staged|partial)$/",
+          "when": "flatReview.reviewTab && (resourcePath in flatReview.reviewPaths || activeEditor == multiDiffEditor) && flatReview.fileState =~ /^(submodule-)?(staged|partial)$/",
           "group": "navigation@-3"
         },
         {
           "command": "flatReview.discardFile",
-          "when": "flatReview.reviewTab && flatReview.fileState =~ /^(unstaged|partial)$/",
+          "when": "flatReview.reviewTab && (resourcePath in flatReview.reviewPaths || activeEditor == multiDiffEditor) && flatReview.fileState =~ /^(unstaged|partial)$/",
           "group": "navigation@-2"
         },
         {
