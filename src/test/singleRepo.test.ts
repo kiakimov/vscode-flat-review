@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { run, write } from './gitFixture';
-import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, reviewTabs, waitFor } from './helpers';
+import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, openTabs, waitFor } from './helpers';
 
 // The workspace is one repository without submodules.
 const repo = process.env.FLAT_REVIEW_TEST_REPO!;
@@ -50,7 +50,7 @@ suite('single repository', function () {
 			await vscode.commands.executeCommand('flatReview.openReview', fileNode(api, 'service', 'partial.txt'));
 			await vscode.commands.executeCommand('flatReview.stageFile');
 			assert.strictEqual(statusOf('partial.txt'), 'M  partial.txt');
-			assert.strictEqual(reviewTabs().length, 1);
+			assert.strictEqual(openTabs().length, 1);
 			assert.strictEqual(api.reviewTab.activeRef()?.file.path, 'partial.txt');
 			await vscode.commands.executeCommand('flatReview.unstageFile');
 			assert.strictEqual(statusOf('partial.txt'), ' M partial.txt');

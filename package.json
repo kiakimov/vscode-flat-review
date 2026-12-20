@@ -131,7 +131,7 @@
         },
         {
           "command": "flatReview.openSingleDiff",
-          "when": "view == flatReview.changes && viewItem =~ /^file\\.(unstaged|staged|partial)/",
+          "when": "view == flatReview.changes && viewItem =~ /^file\\.partial/",
           "group": "1_open@2"
         },
         {
@@ -153,22 +153,22 @@
       "editor/title": [
         {
           "command": "flatReview.stageFile",
-          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(unstaged|partial)$/",
+          "when": "flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(unstaged|partial)$/",
           "group": "navigation@-4"
         },
         {
           "command": "flatReview.unstageFile",
-          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(staged|partial)$/",
+          "when": "flatReview.reviewTab && flatReview.fileState =~ /^(submodule-)?(staged|partial)$/",
           "group": "navigation@-3"
         },
         {
           "command": "flatReview.discardFile",
-          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab && flatReview.fileState =~ /^(unstaged|partial)$/",
+          "when": "flatReview.reviewTab && flatReview.fileState =~ /^(unstaged|partial)$/",
           "group": "navigation@-2"
         },
         {
           "command": "flatReview.openSingleDiff",
-          "when": "activeEditor == multiDiffEditor && flatReview.reviewTab",
+          "when": "flatReview.reviewTab && activeEditor == multiDiffEditor",
           "group": "navigation@-1"
         }
       ],

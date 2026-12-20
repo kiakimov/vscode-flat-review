@@ -51,7 +51,14 @@ export async function editAndSave(uri: vscode.Uri, text: string): Promise<void> 
 	assert.ok(await document.save());
 }
 
-export const reviewTabs = (): vscode.Tab[] => vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.label.startsWith('Flat Review: '));
+/** Every open tab; each test starts with none, so only the review tab and what the test opened are counted. */
+export const openTabs = (): vscode.Tab[] => vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+
+/** The active tab, when it is a regular diff editor; a multi-file diff editor has no public input type. */
+export const activeTextDiff = (): vscode.TabInputTextDiff | undefined => {
+	const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+	return input instanceof vscode.TabInputTextDiff ? input : undefined;
+};
 
 export const badgeOf = (api: FlatReviewApi): number | undefined => api.view.badge?.value;
 

@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { contentUri, GitContentProvider } from '../extension/content';
 import { run, write } from './gitFixture';
-import { activateExtension, filesOf, fileNode as nodeOf, repoNames, reviewTabs } from './helpers';
+import { activateExtension, activeTextDiff, filesOf, fileNode as nodeOf, openTabs, repoNames } from './helpers';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 
@@ -48,22 +48,38 @@ suite('extension', function () {
 	test('keeps one review tab and stages its file from the editor toolbar', async () => {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
-		assert.deepStrictEqual(reviewTabs().length, 1, vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => tab.label)).join(', '));
+		assert.deepStrictEqual(openTabs().length, 1, vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => tab.label)).join(', '));
 		assert.strictEqual(api.reviewTab.currentRef()?.file.path, 'partial.txt');
 
 		await vscode.commands.executeCommand('flatReview.stageFile', vscode.Uri.parse('multi-diff-editor:any'));
 		assert.match(status(), /^M {2}partial\.txt$/m);
 		assert.strictEqual(api.reviewTab.currentRef()?.file.staged !== undefined && api.reviewTab.currentRef()?.file.unstaged === undefined, true);
-		assert.strictEqual(reviewTabs().length, 1);
+		assert.strictEqual(openTabs().length, 1);
 
-		await vscode.commands.executeCommand('flatReview.unstageFile');
-		assert.match(status(), /^ M partial\.txt$/m);
+		try {
+			await vscode.commands.executeCommand('flatReview.unstageFile');
+			assert.match(status(), /^ M partial\.txt$/m);
+		} finally {
+			// Put the partial staging of the fixture back for the other tests.
+			write(join(superproject, 'partial.txt'), 'one\ntwo staged\nthree\n');
+			run(superproject, 'add', 'partial.txt');
+			write(join(superproject, 'partial.txt'), 'one\ntwo staged\nthree unstaged\n');
+			await api.model.refresh();
+		}
 	});
 
-	test('opens the editable layer as a single diff', async () => {
+	test('opens a file changed in one layer in a regular diff editor with the working file on the right', async () => {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
+		assert.strictEqual(activeTextDiff()?.modified.fsPath, join(superproject, 'app.txt'));
+		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt — superproject');
+	});
+
+	test('opens a partially staged file as two blocks, and its unstaged layer as a single diff', async () => {
+		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+		assert.strictEqual(activeTextDiff(), undefined);
+		assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab?.label.startsWith('partial.txt — superproject'));
 		await vscode.commands.executeCommand('flatReview.openSingleDiff');
-		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt (unstaged)');
+		assert.strictEqual(activeTextDiff()?.modified.fsPath, join(superproject, 'partial.txt'));
 	});
 
 	test('keeps the same review tab when an edit changes only the line counts', async () => {
@@ -75,7 +91,7 @@ suite('extension', function () {
 			write(path, `${original}one more line\n`);
 			await api.model.refresh();
 			assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab, tab);
-			assert.strictEqual(reviewTabs().length, 1);
+			assert.strictEqual(openTabs().length, 1);
 		} finally {
 			write(path, original);
 			await api.model.refresh();

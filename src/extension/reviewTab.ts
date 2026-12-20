@@ -5,9 +5,6 @@ import { fileState } from './changesTree';
 import { contentUri, diffSides } from './content';
 import { ChangesModel, FileRef } from './model';
 
-/** Every review tab title starts with it; the prefix only helps to recognize the tab right after it opens. */
-export const REVIEW_TITLE_PREFIX = 'Flat Review: ';
-
 const LAYER_ORDER: Layer[] = ['unstaged', 'staged'];
 
 const presentLayers = (file: ChangedFile): Layer[] => LAYER_ORDER.filter((layer) => (layer === 'staged' ? file.staged : file.unstaged));
@@ -27,7 +24,9 @@ function blocksKey(file: ChangedFile): string {
 const openTabs = (): Set<vscode.Tab> => new Set(vscode.window.tabGroups.all.flatMap((group) => group.tabs));
 
 /**
- * Keeps one multi-file diff tab with the selected file: one block per layer, unstaged first.
+ * Keeps one review tab with the selected file. A file changed in one layer opens in a regular diff editor, which
+ * shows no file list or file header besides the tab; a partially staged file opens in a multi-file diff editor with
+ * one block per layer, unstaged first.
  * The editor toolbar commands act on this file through the `flatReview.reviewTab` and `flatReview.fileState` context keys.
  */
 export class ReviewTab implements vscode.Disposable {
@@ -71,7 +70,7 @@ export class ReviewTab implements vscode.Disposable {
 		return this.opening;
 	}
 
-	/** Opens the layer that can be edited, or the staged one, in a regular diff editor where line selection works. */
+	/** Opens the unstaged layer of a partially staged file in its own diff editor, where line selection works. */
 	async openSingleDiff(ref: FileRef): Promise<void> {
 		const { repo, file } = ref;
 		const layer: Layer = file.unstaged ? 'unstaged' : 'staged';
@@ -105,19 +104,37 @@ export class ReviewTab implements vscode.Disposable {
 			void vscode.window.showInformationMessage(`Flat Review: ${file.path} points to another submodule commit. Its file changes are listed under the submodule.`);
 			return;
 		}
-		const resources = presentLayers(file).map((layer) => {
-			const { original, modified } = diffSides(repoPath, file, layer);
-			return [vscode.Uri.file(join(repoPath, file.path)), original, modified];
-		});
+		const layers = presentLayers(file);
 		const previous = this.liveTab();
-		await vscode.commands.executeCommand('vscode.changes', `${REVIEW_TITLE_PREFIX}${basename(file.path)} — ${repo.repo.name}`, resources);
-		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
-		this.tab = active?.label.startsWith(REVIEW_TITLE_PREFIX) ? active : undefined;
+		this.tab = layers.length === 1 ? await this.openDiff(ref, layers[0]) : await this.openBlocks(ref, layers);
 		this.current = { repoPath, path: file.path, key: blocksKey(file) };
 		this.stale = false;
 		if (previous && previous !== this.tab) {
 			await this.closeTab(previous);
 		}
+	}
+
+	/** Opens one layer in a regular diff editor and returns its tab, found by the editor's right side. */
+	private async openDiff({ repo, file }: FileRef, layer: Layer): Promise<vscode.Tab | undefined> {
+		const { original, modified } = diffSides(repo.repo.path, file, layer);
+		const empty = contentUri(repo.repo.path, 'empty', file.path);
+		const right = modified ?? empty;
+		const title = `${basename(file.path)}${layer === 'staged' ? ' (staged)' : ''} — ${repo.repo.name}`;
+		await vscode.commands.executeCommand('vscode.diff', original ?? empty, right, title, { preview: false });
+		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+		return active?.input instanceof vscode.TabInputTextDiff && active.input.modified.toString() === right.toString() ? active : undefined;
+	}
+
+	/** Opens both layers as blocks of a multi-file diff editor and returns its tab, found by its title. */
+	private async openBlocks({ repo, file }: FileRef, layers: Layer[]): Promise<vscode.Tab | undefined> {
+		const resources = layers.map((layer) => {
+			const { original, modified } = diffSides(repo.repo.path, file, layer);
+			return [vscode.Uri.file(join(repo.repo.path, file.path)), original, modified];
+		});
+		const title = `${basename(file.path)} — ${repo.repo.name}`;
+		await vscode.commands.executeCommand('vscode.changes', title, resources);
+		const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+		return active?.label.startsWith(title) ? active : undefined;
 	}
 
 	private liveTab(): vscode.Tab | undefined {

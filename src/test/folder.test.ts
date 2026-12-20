@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { commitAll, run, write } from './gitFixture';
-import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, reviewTabs, totalFiles, waitFor, waitForQuiet } from './helpers';
+import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, openTabs, totalFiles, waitFor, waitForQuiet } from './helpers';
 
 // The workspace is a folder that is not a repository, with the repositories app, tools and notes/nested/repo3.
 // Only app.txt in app is changed; every test leaves the repositories in that state.
@@ -69,7 +69,7 @@ suite('folder of repositories', function () {
 			assert.strictEqual(statusOf(app), appStatus);
 
 			await vscode.commands.executeCommand('flatReview.openReview', fileNode(api, 'tools', 'tool.txt'));
-			assert.strictEqual(reviewTabs().length, 1);
+			assert.strictEqual(openTabs().length, 1);
 			assert.strictEqual(api.reviewTab.activeRef()?.repo.repo.name, 'tools');
 			await vscode.commands.executeCommand('flatReview.unstageFile');
 			assert.strictEqual(statusOf(tools), ' M tool.txt');
@@ -84,7 +84,7 @@ suite('folder of repositories', function () {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode(api, 'tools', 'tool.txt'));
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode(api, 'app', 'app.txt'));
 		await api.reviewTab.idle();
-		assert.strictEqual(reviewTabs().length, 1);
+		assert.strictEqual(openTabs().length, 1);
 		assert.strictEqual(api.reviewTab.activeRef()?.repo.repo.name, 'app');
 	});
 
