@@ -67,6 +67,21 @@ function fileDescription(file: ChangedFile): string {
 	return `${location}${parts.filter(Boolean).join(' · ')}`;
 }
 
+const CHECKBOX_TOOLTIPS = {
+	staged: 'Staged — click to unstage',
+	unstaged: 'Unstaged — click to stage',
+	partial: 'Partially staged — click to stage the rest',
+} as const;
+
+/** The staging checkbox, with a hint that names the staging state instead of the default "Checked" or "Unchecked". */
+function stagingCheckbox(file: ChangedFile): { state: vscode.TreeItemCheckboxState; tooltip: string } {
+	const state = stageState(file);
+	return {
+		state: state === 'staged' ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked,
+		tooltip: CHECKBOX_TOOLTIPS[state],
+	};
+}
+
 function fileTooltip(file: ChangedFile): vscode.MarkdownString {
 	const lines = [`**${file.path}**`];
 	if (file.conflicted) {
@@ -139,7 +154,7 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 		item.resourceUri = vscode.Uri.file(join(repo.repo.path, file.path));
 		item.description = fileDescription(file);
 		item.tooltip = fileTooltip(file);
-		item.checkboxState = stageState(file) === 'staged' ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
+		item.checkboxState = stagingCheckbox(file);
 		item.contextValue = `file.${fileState(file)}${file.untracked ? '.untracked' : ''}${hasWorkingFile(file) ? '.openable' : ''}`;
 		item.command = { command: 'flatReview.openReview', title: 'Open Changes', arguments: [node] };
 		return item;

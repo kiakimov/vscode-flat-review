@@ -100,6 +100,13 @@ suite('extension', function () {
 		assert.strictEqual(activeText(), workingFile);
 	});
 
+	test('names the staging state in the checkbox hint', () => {
+		const checkboxOf = (path: string) => api.tree.getTreeItem(fileNode('superproject', path) as never).checkboxState as { state: vscode.TreeItemCheckboxState; tooltip: string };
+		assert.deepStrictEqual(checkboxOf('new-name.txt'), { state: vscode.TreeItemCheckboxState.Checked, tooltip: 'Staged — click to unstage' });
+		assert.deepStrictEqual(checkboxOf('app.txt'), { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: 'Unstaged — click to stage' });
+		assert.deepStrictEqual(checkboxOf('partial.txt'), { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: 'Partially staged — click to stage the rest' });
+	});
+
 	test('offers Open File in the tree only for files with a working copy', () => {
 		const contextOf = (path: string) => (api.tree.getTreeItem(fileNode('superproject', path) as never).contextValue ?? '');
 		assert.match(contextOf('app.txt'), /\.openable/);
