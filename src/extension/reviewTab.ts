@@ -4,6 +4,7 @@ import { ChangedFile, Layer } from '../core/types';
 import { fileState } from './changesTree';
 import { diffSides, layerSides } from './content';
 import { ChangesModel, FileRef } from './model';
+import { readSettings } from './settings';
 
 const LAYER_ORDER: Layer[] = ['unstaged', 'staged'];
 
@@ -21,12 +22,14 @@ function blocksKey(file: ChangedFile): string {
 	return JSON.stringify([file.untracked, ...presentLayers(file).map(side)]);
 }
 
+const isPartial = (file: ChangedFile): boolean => file.staged !== undefined && file.unstaged !== undefined;
+
 const openTabs = (): Set<vscode.Tab> => new Set(vscode.window.tabGroups.all.flatMap((group) => group.tabs));
 
 /**
  * Keeps one review tab with the selected file. A file changed in one layer opens in a regular diff editor, which
- * shows no file list or file header besides the tab; a partially staged file opens in a multi-file diff editor with
- * one block per layer, unstaged first.
+ * shows no file list or file header besides the tab. A partially staged file opens, as `flatReview.partiallyStagedView`
+ * says, in a multi-file diff editor with one block per layer, unstaged first, or one part at a time in a regular diff.
  * The editor toolbar commands act on this file through the `flatReview.reviewTab` and `flatReview.fileState` context keys.
  */
 export class ReviewTab implements vscode.Disposable {
@@ -36,6 +39,8 @@ export class ReviewTab implements vscode.Disposable {
 	/** The tab this instance opened; other tabs are never closed or treated as the review tab. */
 	private tab: vscode.Tab | undefined;
 	private stale = false;
+	/** The part of a partially staged file shown when its parts are shown one at a time. */
+	private part: Layer = 'unstaged';
 	private requested: FileRef | undefined;
 	private opening: Promise<void> | undefined;
 	private readonly subscriptions: vscode.Disposable[];
@@ -72,12 +77,15 @@ export class ReviewTab implements vscode.Disposable {
 		return this.opening;
 	}
 
-	/** Opens the unstaged layer of a partially staged file in its own diff editor, where line selection works. */
-	async openSingleDiff(ref: FileRef): Promise<void> {
-		const { repo, file } = ref;
-		const layer: Layer = file.unstaged ? 'unstaged' : 'staged';
-		const { original, modified } = diffSides(repo.repo.path, file, layer, true);
-		await vscode.commands.executeCommand('vscode.diff', original, modified, `${basename(file.path)} (${layer})`, { preview: false });
+	/** Shows the other part of the partially staged file in the review tab. */
+	showPart(part: Layer): Promise<void> {
+		this.part = part;
+		return this.sync();
+	}
+
+	/** Opens the review tab again when the view setting changed what it should show. */
+	viewChanged(): Promise<void> {
+		return this.sync();
 	}
 
 	/**
@@ -116,7 +124,10 @@ export class ReviewTab implements vscode.Disposable {
 			void vscode.window.showInformationMessage(`Flat Review: ${file.path} points to another submodule commit. Its file changes are listed under the submodule.`);
 			return;
 		}
-		const layers = presentLayers(file);
+		if (this.current?.repoPath !== repoPath || this.current.path !== file.path) {
+			this.part = 'unstaged';
+		}
+		const layers = this.shownLayers(file);
 		const previous = this.liveTab();
 		const opened = layers.length === 1 ? await this.openDiff(ref, layers[0]) : await this.openBlocks(ref, layers);
 		if (!opened) {
@@ -128,18 +139,33 @@ export class ReviewTab implements vscode.Disposable {
 		}
 		this.tab = opened.tab;
 		this.sides = opened.sides;
-		this.current = { repoPath, path: file.path, key: blocksKey(file) };
+		this.current = { repoPath, path: file.path, key: this.viewKey(file) };
 		this.stale = false;
 		if (previous && previous !== this.tab) {
 			await this.closeTab(previous);
 		}
 	}
 
+	/** The layers the tab shows: both parts of a partially staged file unless they are shown one at a time. */
+	private shownLayers(file: ChangedFile): Layer[] {
+		const layers = presentLayers(file);
+		if (layers.length === 2 && readSettings().partiallyStagedView === 'single') {
+			return [this.part];
+		}
+		return layers;
+	}
+
+	/** Identifies what the tab shows; a change of the blocks, the view or the shown part opens the tab again. */
+	private viewKey(file: ChangedFile): string {
+		return JSON.stringify([blocksKey(file), this.shownLayers(file)]);
+	}
+
 	/** Opens one layer in a regular diff editor and returns its tab, found by both sides wherever the focus went. */
 	private async openDiff({ repo, file }: FileRef, layer: Layer): Promise<{ tab: vscode.Tab; sides: { original: string; modified: string } } | undefined> {
 		const { original, modified } = diffSides(repo.repo.path, file, layer);
 		const sides = { original: original.toString(), modified: modified.toString() };
-		const title = `${basename(file.path)}${layer === 'staged' ? ' (staged)' : ''} — ${repo.repo.name}`;
+		const part = layer === 'staged' || isPartial(file) ? ` (${layer})` : '';
+		const title = `${basename(file.path)}${part} — ${repo.repo.name}`;
 		await vscode.commands.executeCommand('vscode.diff', original, modified, title, { preview: false });
 		const tab = [...openTabs()].find(
 			(candidate) => candidate.input instanceof vscode.TabInputTextDiff && candidate.input.original.toString() === sides.original && candidate.input.modified.toString() === sides.modified,
@@ -188,7 +214,7 @@ export class ReviewTab implements vscode.Disposable {
 				if (tab) {
 					await this.closeTab(tab);
 				}
-			} else if (blocksKey(ref.file) !== this.current.key) {
+			} else if (this.viewKey(ref.file) !== this.current.key) {
 				this.stale = true;
 				if (this.isActive()) {
 					await this.open(ref);
@@ -222,6 +248,9 @@ export class ReviewTab implements vscode.Disposable {
 		const active = ref !== undefined && this.isActive();
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewTab', active);
 		await vscode.commands.executeCommand('setContext', 'flatReview.fileState', active ? fileState(ref.file) : '');
+		// For a partially staged file the menu offers the other view: `blocks`, or the part shown on its own.
+		const shown = active && isPartial(ref.file) ? this.shownLayers(ref.file) : [];
+		await vscode.commands.executeCommand('setContext', 'flatReview.partialView', shown.length === 2 ? 'blocks' : (shown[0] ?? ''));
 		// Editor actions can show in every editor group; the buttons are limited to the editor of the reviewed file.
 		await vscode.commands.executeCommand('setContext', 'flatReview.reviewPaths', active && this.sides ? [vscode.Uri.parse(this.sides.modified).fsPath] : []);
 	}

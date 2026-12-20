@@ -12,13 +12,11 @@ interface ContentQuery {
 	repo: string;
 	revision: Revision;
 	path: string;
-	/** Marks a diff opened on its own, so VS Code does not reuse it as the review tab or the other way round. */
-	standalone?: true;
 }
 
 /** A read-only URI with the file at a revision; its path is the working file's path so labels and languages match. */
-export function contentUri(repoPath: string, revision: Revision, path: string, standalone = false): vscode.Uri {
-	const query: ContentQuery = standalone ? { repo: repoPath, revision, path, standalone: true } : { repo: repoPath, revision, path };
+export function contentUri(repoPath: string, revision: Revision, path: string): vscode.Uri {
+	const query: ContentQuery = { repo: repoPath, revision, path };
 	return vscode.Uri.from({ scheme: CONTENT_SCHEME, path: join(repoPath, path), query: JSON.stringify(query) });
 }
 
@@ -62,26 +60,26 @@ export interface DiffSides {
 }
 
 /** Staged is HEAD ↔ index, unstaged is index ↔ working tree; a missing side is the `empty` revision. */
-export function diffSides(repoPath: string, file: ChangedFile, layer: Layer, standalone = false): { original: vscode.Uri; modified: vscode.Uri } {
-	const { original, modified } = layerSides(repoPath, file, layer, standalone);
-	const empty = contentUri(repoPath, 'empty', file.path, standalone);
+export function diffSides(repoPath: string, file: ChangedFile, layer: Layer): { original: vscode.Uri; modified: vscode.Uri } {
+	const { original, modified } = layerSides(repoPath, file, layer);
+	const empty = contentUri(repoPath, 'empty', file.path);
 	return { original: original ?? empty, modified: modified ?? empty };
 }
 
 /** The sides of a layer; a missing side marks an added or deleted file, as the multi-file diff editor expects. */
-export function layerSides(repoPath: string, file: ChangedFile, layer: Layer, standalone = false): DiffSides {
+export function layerSides(repoPath: string, file: ChangedFile, layer: Layer): DiffSides {
 	const change = layer === 'staged' ? file.staged : file.unstaged;
 	if (!change) {
 		throw new Error(`${file.path} has no ${layer} change`);
 	}
 	if (layer === 'staged') {
 		return {
-			original: change.status === 'added' ? undefined : contentUri(repoPath, 'HEAD', change.oldPath ?? file.path, standalone),
-			modified: change.status === 'deleted' ? undefined : contentUri(repoPath, 'index', file.path, standalone),
+			original: change.status === 'added' ? undefined : contentUri(repoPath, 'HEAD', change.oldPath ?? file.path),
+			modified: change.status === 'deleted' ? undefined : contentUri(repoPath, 'index', file.path),
 		};
 	}
 	return {
-		original: file.untracked || change.status === 'added' ? undefined : contentUri(repoPath, 'index', file.path, standalone),
+		original: file.untracked || change.status === 'added' ? undefined : contentUri(repoPath, 'index', file.path),
 		modified: change.status === 'deleted' ? undefined : vscode.Uri.file(join(repoPath, file.path)),
 	};
 }

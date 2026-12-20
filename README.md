@@ -5,6 +5,10 @@ Flat Review lists the changed repositories and their files and opens a file in t
 working copy stays editable. A partially staged file opens in the multi-file diff editor with its unstaged and staged
 parts as two blocks. The editor toolbar stages, unstages or discards the file.
 
+For a partially staged file, the editor's `...` menu switches between both parts together and one part at a time.
+In the second view the file opens in the regular diff editor, and the same menu shows the staged or the unstaged part.
+The choice is saved as the `flatReview.partiallyStagedView` setting (`blocks` or `single`, default `blocks`).
+
 Planned: review comments on diff lines, sent to the [Varro](https://github.com/kiakimov/opencode-varro) chat composer.
 
 ## Recommended settings

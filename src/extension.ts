@@ -2,12 +2,12 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { setGitBinary } from './core/git';
 import { discardUnstaged, stageFile, unstageFile } from './core/staging';
-import { stageState } from './core/types';
+import { Layer, stageState } from './core/types';
 import { CHANGES_VIEW_ID, ChangesNode, ChangesTreeProvider, FileNode } from './extension/changesTree';
 import { CONTENT_SCHEME, GitContentProvider } from './extension/content';
 import { ChangesModel, FileRef } from './extension/model';
 import { ReviewTab } from './extension/reviewTab';
-import { readSettings, SECTION } from './extension/settings';
+import { PARTIALLY_STAGED_VIEW, PartiallyStagedView, readSettings, SECTION } from './extension/settings';
 
 const AUTO_REFRESH_DELAY_MS = 1_000;
 
@@ -130,7 +130,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.stageFile', withTarget(stage));
 	register('flatReview.unstageFile', withTarget(unstage));
 	register('flatReview.discardFile', withTarget(discard));
-	register('flatReview.openSingleDiff', withTarget((ref) => reviewTab.openSingleDiff(ref)));
+	/** Saves the view in the user settings, so it stays for the next partially staged files, and shows it at once. */
+	const setPartiallyStagedView = async (view: PartiallyStagedView) => {
+		await vscode.workspace.getConfiguration(SECTION).update(PARTIALLY_STAGED_VIEW, view, vscode.ConfigurationTarget.Global);
+		await reviewTab.viewChanged();
+		await reviewTab.idle();
+	};
+	const showPart = async (part: Layer) => {
+		await reviewTab.showPart(part);
+		await reviewTab.idle();
+	};
+	register('flatReview.showPartsOneAtATime', withTarget(() => setPartiallyStagedView('single')));
+	register('flatReview.showPartsTogether', withTarget(() => setPartiallyStagedView('blocks')));
+	register('flatReview.showStagedPart', withTarget(() => showPart('staged')));
+	register('flatReview.showUnstagedPart', withTarget(() => showPart('unstaged')));
 	register('flatReview.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`));
 
 	context.subscriptions.push(view.onDidChangeCheckboxState(async (event) => {
@@ -197,10 +210,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 		vscode.workspace.onDidDeleteFiles((event) => refreshMovedFiles(event.files)),
 		vscode.workspace.onDidRenameFiles((event) => refreshMovedFiles(event.files.flatMap((file) => [file.oldUri, file.newUri]))),
 		vscode.workspace.onDidChangeConfiguration((event) => {
-			if (event.affectsConfiguration(SECTION)) {
-				if (!readSettings().autoRefresh) {
-					cancelScheduledRefresh();
-				}
+			if (event.affectsConfiguration(`${SECTION}.${PARTIALLY_STAGED_VIEW}`)) {
+				void reviewTab.viewChanged();
+			}
+			if (!readSettings().autoRefresh) {
+				cancelScheduledRefresh();
+			}
+			// Only the settings that decide what is listed read the repositories again.
+			if (['scanDepth', 'scanExcludes', 'excludes'].some((key) => event.affectsConfiguration(`${SECTION}.${key}`))) {
 				void model.refresh(true);
 			}
 		}),

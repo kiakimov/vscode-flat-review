@@ -13,7 +13,12 @@ export interface Settings {
 	excludes: string[];
 	/** Whether saves, file changes and Git operations refresh the changes. */
 	autoRefresh: boolean;
+	/** How a partially staged file opens: both parts as blocks of one editor, or one part at a time in a regular diff. */
+	partiallyStagedView: PartiallyStagedView;
 }
+
+export type PartiallyStagedView = 'blocks' | 'single';
+export const PARTIALLY_STAGED_VIEW = 'partiallyStagedView';
 
 export function readSettings(): Settings {
 	const config = vscode.workspace.getConfiguration(SECTION);
@@ -22,5 +27,6 @@ export function readSettings(): Settings {
 		scanExcludes: config.get<string[]>('scanExcludes', []),
 		excludes: config.get<string[]>('excludes', []),
 		autoRefresh: config.get<boolean>('autoRefresh', true),
+		partiallyStagedView: config.get<PartiallyStagedView>(PARTIALLY_STAGED_VIEW, 'blocks') === 'single' ? 'single' : 'blocks',
 	};
 }

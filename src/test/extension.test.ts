@@ -91,16 +91,6 @@ suite('extension', function () {
 		assert.strictEqual(api.reviewTab.activeRef()?.file.path, 'remove.txt');
 	});
 
-	test('keeps a separately opened single diff when the review moves to another file', async () => {
-		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
-		await vscode.commands.executeCommand('flatReview.openSingleDiff');
-		const single = vscode.window.tabGroups.activeTabGroup.activeTab;
-		assert.strictEqual(JSON.parse(activeTextDiff()!.original.query).standalone, true);
-		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
-		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'remove.txt'));
-		assert.ok(openTabs().includes(single!), openTabs().map((tab) => tab.label).join(', '));
-	});
-
 	test('opens a file changed in one layer in a regular diff editor with the working file on the right', async () => {
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
 		assert.strictEqual(activeTextDiff()?.modified.toString(), vscode.Uri.file(join(superproject, 'app.txt')).toString());
@@ -108,12 +98,37 @@ suite('extension', function () {
 		assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'app.txt — superproject');
 	});
 
-	test('opens a partially staged file as two blocks, and its unstaged layer as a single diff', async () => {
+	test('opens a partially staged file as two blocks, or one part at a time from the editor menu', async () => {
+		const label = () => vscode.window.tabGroups.activeTabGroup.activeTab?.label;
+		const revisions = () => [JSON.parse(activeTextDiff()!.original.query).revision, activeTextDiff()!.modified.scheme === 'file' ? 'file' : JSON.parse(activeTextDiff()!.modified.query).revision];
 		await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
 		assert.strictEqual(activeTextDiff(), undefined);
-		assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab?.label.startsWith('partial.txt — superproject'));
-		await vscode.commands.executeCommand('flatReview.openSingleDiff');
-		assert.strictEqual(activeTextDiff()?.modified.fsPath, join(superproject, 'partial.txt'));
+		assert.ok(label()?.startsWith('partial.txt — superproject'), label());
+		try {
+			await vscode.commands.executeCommand('flatReview.showPartsOneAtATime');
+			assert.strictEqual(vscode.workspace.getConfiguration('flatReview').get('partiallyStagedView'), 'single');
+			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt (unstaged) — superproject', 'index', 'file']);
+
+			await vscode.commands.executeCommand('flatReview.showStagedPart', activeTextDiff()!.modified);
+			assert.deepStrictEqual([label(), ...revisions()], ['partial.txt (staged) — superproject', 'HEAD', 'index']);
+			assert.strictEqual(openTabs().length, 1);
+
+			await vscode.commands.executeCommand('flatReview.showUnstagedPart', activeTextDiff()!.modified);
+			assert.deepStrictEqual(revisions(), ['index', 'file']);
+
+			// Another partially staged file starts with its unstaged part again.
+			await vscode.commands.executeCommand('flatReview.showStagedPart', activeTextDiff()!.modified);
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'app.txt'));
+			await vscode.commands.executeCommand('flatReview.openReview', fileNode('superproject', 'partial.txt'));
+			assert.deepStrictEqual(revisions(), ['index', 'file']);
+
+			await vscode.commands.executeCommand('flatReview.showPartsTogether', activeTextDiff()!.modified);
+			assert.strictEqual(activeTextDiff(), undefined);
+			assert.ok(label()?.startsWith('partial.txt — superproject'), label());
+			assert.strictEqual(openTabs().length, 1);
+		} finally {
+			await vscode.workspace.getConfiguration('flatReview').update('partiallyStagedView', undefined, vscode.ConfigurationTarget.Global);
+		}
 	});
 
 	test('keeps the same review tab when an edit changes only the line counts', async () => {

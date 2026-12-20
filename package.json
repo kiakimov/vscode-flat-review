@@ -94,10 +94,24 @@
         "icon": "$(discard)"
       },
       {
-        "command": "flatReview.openSingleDiff",
-        "title": "Open as Single Diff",
-        "category": "Flat Review",
-        "icon": "$(diff-single)"
+        "command": "flatReview.showPartsOneAtATime",
+        "title": "Show Staged and Unstaged Parts One at a Time",
+        "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.showPartsTogether",
+        "title": "Show Staged and Unstaged Parts Together",
+        "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.showStagedPart",
+        "title": "Show Staged Part",
+        "category": "Flat Review"
+      },
+      {
+        "command": "flatReview.showUnstagedPart",
+        "title": "Show Unstaged Part",
+        "category": "Flat Review"
       },
       {
         "command": "flatReview.openSettings",
@@ -128,11 +142,6 @@
           "command": "flatReview.openReview",
           "when": "view == flatReview.changes && viewItem =~ /^file\\./",
           "group": "1_open@1"
-        },
-        {
-          "command": "flatReview.openSingleDiff",
-          "when": "view == flatReview.changes && viewItem =~ /^file\\.partial/",
-          "group": "1_open@2"
         },
         {
           "command": "flatReview.stageFile",
@@ -167,9 +176,24 @@
           "group": "navigation@-2"
         },
         {
-          "command": "flatReview.openSingleDiff",
-          "when": "flatReview.reviewTab && activeEditor == multiDiffEditor",
-          "group": "navigation@-1"
+          "command": "flatReview.showPartsOneAtATime",
+          "when": "flatReview.reviewTab && activeEditor == multiDiffEditor && flatReview.partialView == blocks",
+          "group": "1_flatReview@1"
+        },
+        {
+          "command": "flatReview.showStagedPart",
+          "when": "flatReview.reviewTab && resourcePath in flatReview.reviewPaths && flatReview.partialView == unstaged",
+          "group": "1_flatReview@1"
+        },
+        {
+          "command": "flatReview.showUnstagedPart",
+          "when": "flatReview.reviewTab && resourcePath in flatReview.reviewPaths && flatReview.partialView == staged",
+          "group": "1_flatReview@1"
+        },
+        {
+          "command": "flatReview.showPartsTogether",
+          "when": "flatReview.reviewTab && resourcePath in flatReview.reviewPaths && flatReview.partialView =~ /^(staged|unstaged)$/",
+          "group": "1_flatReview@2"
         }
       ],
       "commandPalette": [
@@ -190,7 +214,19 @@
           "when": "false"
         },
         {
-          "command": "flatReview.openSingleDiff",
+          "command": "flatReview.showPartsOneAtATime",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.showPartsTogether",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.showStagedPart",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.showUnstagedPart",
           "when": "false"
         }
       ]
@@ -225,6 +261,19 @@
           "type": "boolean",
           "default": true,
           "description": "Refresh the changes after files are saved, created or deleted and after Git operations."
+        },
+        "flatReview.partiallyStagedView": {
+          "type": "string",
+          "default": "blocks",
+          "enum": [
+            "blocks",
+            "single"
+          ],
+          "enumDescriptions": [
+            "Both parts as two blocks of one editor: unstaged, then staged.",
+            "One part at a time in a regular diff editor; the editor menu switches between the parts."
+          ],
+          "markdownDescription": "How a partially staged file opens. The editor menu of such a file switches the view."
         }
       }
     }
