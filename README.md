@@ -22,7 +22,7 @@ Without Varro, the diffs offer no comments.
    A sent or queued message keeps its comments.
 
 A comment leaves the diff when Varro sends it, when it is removed from the chat draft, or when the diff of its layer
-changes, for example after the file is saved with other edits or staged. The chat draft keeps it in the last two cases.
+changes, for example after the file is saved with other edits or staged. A changed diff leaves the chat draft as it is.
 If Varro rejects an edited comment, the chat draft keeps its previous version, and the comment says so. Comments are kept only in the window: after a reload they are still in
 the chat draft but no longer in the diffs.
 
