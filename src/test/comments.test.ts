@@ -5,8 +5,8 @@ import type { FlatReviewApi } from '../extension';
 import type { ReviewComment } from '../extension/comments';
 import { diffSides } from '../extension/content';
 import type { AddReviewCommentsResult, ReviewCommentInput, ReviewCommentsChange, ReviewCommentSink } from '../extension/varro';
-import { run } from './gitFixture';
-import { activateExtension } from './helpers';
+import { run, write } from './gitFixture';
+import { activateExtension, waitFor } from './helpers';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 
@@ -16,6 +16,8 @@ class FakeVarro implements ReviewCommentSink {
 	readonly removed: string[] = [];
 	rejectWith: string | undefined;
 	installed = true;
+	/** While set, Varro answers only after it settles, as when its chat view is still loading. */
+	hold: Promise<void> | undefined;
 	readonly changes = new vscode.EventEmitter<ReviewCommentsChange>();
 	readonly onDidChange = this.changes.event;
 
@@ -26,6 +28,7 @@ class FakeVarro implements ReviewCommentSink {
 	async add(items: ReviewCommentInput[]): Promise<AddReviewCommentsResult> {
 		this.added.push(...items);
 		const reason = this.rejectWith;
+		await this.hold;
 		return reason ? { accepted: [], rejected: items.map(({ id }) => ({ id, reason })) } : { accepted: items.map(({ id }) => id), rejected: [] };
 	}
 
@@ -49,13 +52,28 @@ suite('review comments', function () {
 		const ranges = await api.comments.commentingRanges(await vscode.workspace.openTextDocument(uri));
 		return ranges.map((range) => [range.start.line + 1, range.end.line + 1]);
 	};
-	/** Comments the lines as the comment box of a new thread does. */
-	const comment = async (uri: vscode.Uri, startLine: number, endLine: number, text: string): Promise<ReviewComment> => {
+	/** Comments the lines as the comment box of a new thread does; Varro may still be answering. */
+	const start = async (uri: vscode.Uri, startLine: number, endLine: number, text: string) => {
 		const thread = api.comments.controller.createCommentThread(uri, new vscode.Range(startLine - 1, 0, endLine - 1, 0), []);
-		await vscode.commands.executeCommand('flatReview.addComment', { thread, text });
-		const made = api.comments.all().find((candidate) => candidate.thread === thread);
+		let settled = false;
+		const adding = Promise.resolve(vscode.commands.executeCommand('flatReview.addComment', { thread, text })).finally(() => (settled = true));
+		await waitFor(() => settled || api.comments.all().some((candidate) => candidate.thread === thread), 'the comment is made or refused');
+		return { thread, adding, made: api.comments.all().find((candidate) => candidate.thread === thread) };
+	};
+	const comment = async (uri: vscode.Uri, startLine: number, endLine: number, text: string): Promise<ReviewComment> => {
+		const { adding, made } = await start(uri, startLine, endLine, text);
+		await adding;
 		assert.ok(made, 'no comment was made');
 		return made;
+	};
+	/** Lets the test decide when Varro answers. */
+	const holdVarro = () => {
+		let release!: () => void;
+		varro.hold = new Promise((resolve) => (release = resolve));
+		return () => {
+			varro.hold = undefined;
+			release();
+		};
 	};
 
 	suiteSetup(async () => {
@@ -68,9 +86,11 @@ suite('review comments', function () {
 	});
 
 	teardown(async () => {
+		varro.hold = undefined;
 		for (const made of api.comments.all()) {
 			await vscode.commands.executeCommand('flatReview.deleteComment', made);
 		}
+		await api.comments.idle();
 		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 	});
 
@@ -192,6 +212,74 @@ suite('review comments', function () {
 			assert.deepStrictEqual(varro.removed, []);
 		} finally {
 			run(superproject, 'reset', '-q', '--', 'app.txt');
+			await api.model.refresh();
+		}
+	});
+
+	test('removes a comment deleted while Varro was adding it once Varro answers', async () => {
+		const release = holdVarro();
+		const { adding, made } = await start(workingUri('app.txt'), 2, 2, 'Deleted early');
+		assert.ok(made);
+		const deleting = Promise.resolve(vscode.commands.executeCommand('flatReview.deleteComment', made));
+		assert.deepStrictEqual(varro.removed, []);
+		release();
+		await Promise.all([adding, deleting]);
+		assert.deepStrictEqual(varro.removed, [made.input.id]);
+		assert.deepStrictEqual(api.comments.all(), []);
+	});
+
+	test('sends the saved versions of a comment in order', async () => {
+		const release = holdVarro();
+		const { adding, made } = await start(workingUri('app.txt'), 2, 2, 'First');
+		assert.ok(made);
+		made.body = 'Second';
+		const saving = Promise.resolve(vscode.commands.executeCommand('flatReview.saveComment', made));
+		release();
+		await Promise.all([adding, saving]);
+		assert.deepStrictEqual(varro.added.map(({ comment: text }) => text), ['First', 'Second']);
+		assert.deepStrictEqual([made.accepted, made.label], ['Second', 'In chat draft']);
+	});
+
+	test('says that the chat draft keeps the previous version when Varro rejects an edit', async () => {
+		const made = await comment(workingUri('app.txt'), 2, 2, 'Short');
+		varro.rejectWith = 'The review comment is larger than 64 KB.';
+		made.body = 'Too long';
+		await vscode.commands.executeCommand('flatReview.saveComment', made);
+		assert.deepStrictEqual([made.accepted, made.label], ['Short', 'Previous version in chat draft']);
+	});
+
+	test('a comment leaves the diff when its diff changes, and stays in the chat draft', async () => {
+		const appPath = join(superproject, 'app.txt');
+		const made = await comment(workingUri('app.txt'), 2, 2, 'Old diff');
+		const kept = await comment(workingUri('notes/日本語 file.txt'), 1, 1, 'Other file');
+		try {
+			write(appPath, 'alpha\nbeta changed\ngamma\ndelta\n');
+			await api.model.refresh();
+			await waitFor(() => !api.comments.all().includes(made), 'the outdated comment leaves');
+			assert.deepStrictEqual(api.comments.all(), [kept]);
+			assert.deepStrictEqual(varro.removed, []);
+		} finally {
+			write(appPath, 'alpha\nbeta changed\ngamma\n');
+			await api.model.refresh();
+		}
+	});
+
+	test('refuses lines outside of the change', async () => {
+		const { adding, made } = await start(workingUri('notes/日本語 file.txt'), 2, 5, 'Past the end');
+		await adding;
+		assert.strictEqual(made, undefined);
+		assert.deepStrictEqual(varro.added, []);
+	});
+
+	test('finds the HEAD side of a rename when a new file has the old path', async () => {
+		const oldPath = join(superproject, 'old-name.txt');
+		write(oldPath, 'a new file\n');
+		try {
+			await api.model.refresh();
+			const target = api.comments.target(diffSides(superproject, fileRef('new-name.txt').file, 'staged').original);
+			assert.deepStrictEqual(target && [target.ref.file.path, target.layer, target.side], ['new-name.txt', 'staged', 'old']);
+		} finally {
+			run(superproject, 'clean', '-q', '-f', '--', 'old-name.txt');
 			await api.model.refresh();
 		}
 	});

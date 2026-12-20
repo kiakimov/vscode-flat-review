@@ -458,6 +458,18 @@ suite('core: review comment hunks', function () {
 		assert.deepStrictEqual([lines.length, lines.at(-1)], [201, '…']);
 	});
 
+	test('parseHunks drops the carriage return of CRLF lines', () => {
+		const crlf = parseHunks('@@ -1 +1,2 @@\r\n-one\r\n+uno\r\n+dos\r\n');
+		assert.deepStrictEqual(crlf.flat().map((line) => line.text), ['one', 'uno', 'dos']);
+		assert.deepStrictEqual(addedFileHunks('a\r\nb\r\n').flat().map((line) => line.text), ['a', 'b']);
+	});
+
+	test('a hunk of 300 000 lines gives its span and a short excerpt', () => {
+		const huge = addedFileHunks('a\n'.repeat(300_000));
+		assert.deepStrictEqual(hunkSpans(huge, 'new'), [{ start: 1, end: 300_000 }]);
+		assert.strictEqual(excerpt(huge, 'new', { start: 1, end: 300_000 }, noLine).split('\n').length, 201);
+	});
+
 	test('readHunks reads the staged, unstaged and untracked diffs of a file', async () => {
 		const base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-hunks-')));
 		try {
@@ -476,6 +488,18 @@ suite('core: review comment hunks', function () {
 			assert.deepStrictEqual(await lines('a.txt', 'unstaged'), [' one', ' staged', '+unstaged']);
 			assert.deepStrictEqual(await lines('new file.txt', 'unstaged'), ['+x', '+y']);
 			assert.deepStrictEqual(await lines('new.txt', 'staged'), []);
+
+			// A path is a file name, not a pattern that matches other changed files.
+			write(join(base, 'a*.txt'), 'star\n');
+			write(join(base, 'abc.txt'), 'abc\n');
+			run(base, 'add', 'a*.txt', 'abc.txt');
+			const starred = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
+			assert.deepStrictEqual((await readHunks(base, fileOf(starred, 'a*.txt'), 'staged')).flat().map((line) => line.text), ['star']);
+
+			// Git diffs the target path of a link, while an editor shows the linked file.
+			symlinkSync('a.txt', join(base, 'link.txt'));
+			const linked = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
+			assert.deepStrictEqual(await readHunks(base, fileOf(linked, 'link.txt'), 'unstaged'), []);
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}

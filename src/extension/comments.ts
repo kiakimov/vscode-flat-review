@@ -26,43 +26,38 @@ export class ReviewComment implements vscode.Comment {
 	readonly author = { name: 'Review comment' };
 	readonly contextValue = 'flatReview.comment';
 	label: string | undefined;
-	/** Whether the Varro chat draft holds the comment, so Delete removes it there too. */
-	inChat = false;
-	/** The text before an edit started; Cancel puts it back. */
-	private saved: string;
+	/** The text of the last version Varro accepted; the chat draft holds it until Varro accepts another one. */
+	accepted: string | undefined;
+	/** Varro calls for the comment run in order, so an older call never answers after a newer one. */
+	queue: Promise<void> = Promise.resolve();
 
 	constructor(
+		/** What Varro gets; `comment` is the saved text, which Cancel puts back in the editor. */
 		public input: ReviewCommentInput,
 		readonly thread: vscode.CommentThread,
+		/** The diff of the layer when the comment was made; another diff makes the comment outdated. */
+		readonly snapshot: string,
 	) {
 		this.body = input.comment;
-		this.saved = input.comment;
 	}
 
 	/** The text that the editor of the comment holds now. */
 	get text(): string {
 		return typeof this.body === 'string' ? this.body : (this.body as vscode.MarkdownString).value;
 	}
-
-	keepText(): void {
-		this.saved = this.text;
-	}
-
-	restoreText(): void {
-		this.body = this.saved;
-	}
 }
 
 /**
  * Review comments on the lines of the diffs. Each comment goes to the Varro chat draft at once and is never sent from
- * here. A comment leaves the diff when Varro sends or drops it, when it is deleted, or when its diff no longer exists.
+ * here. A comment leaves the diff when Varro sends or drops it, when it is deleted, or when its diff changes.
  * Comments live only in this window, as the drafts of the original Flat Review did.
  */
 export class ReviewComments implements vscode.Disposable {
 	readonly controller: vscode.CommentController;
 	private readonly comments = new Map<string, ReviewComment>();
-	/** Hunks of each file layer; a refresh of a repository drops the hunks of its files. */
-	private readonly hunks = new Map<string, Promise<Hunk[]>>();
+	/** Hunks of each file layer, or nothing when they could not be read; a refresh of a repository drops them. */
+	private readonly hunks = new Map<string, Promise<Hunk[] | undefined>>();
+	private readonly rangeProvider: vscode.CommentingRangeProvider = { provideCommentingRanges: (document) => this.commentingRanges(document) };
 	private sinkSubscription: vscode.Disposable;
 	private readonly modelSubscription: vscode.Disposable;
 
@@ -73,9 +68,9 @@ export class ReviewComments implements vscode.Disposable {
 	) {
 		this.controller = vscode.comments.createCommentController(COMMENT_CONTROLLER_ID, 'Flat Review');
 		this.controller.options = { prompt: 'Comment for the agent', placeHolder: 'The comment goes to the Varro chat draft; it is not sent.' };
-		this.controller.commentingRangeProvider = { provideCommentingRanges: (document) => this.commentingRanges(document) };
+		this.controller.commentingRangeProvider = this.rangeProvider;
 		this.sinkSubscription = sink.onDidChange(({ ids }) => ids.forEach((id) => this.forget(id)));
-		this.modelSubscription = model.onDidChange(({ repoPaths }) => this.modelChanged(repoPaths));
+		this.modelSubscription = model.onDidChange(({ repoPaths }) => void this.modelChanged(repoPaths));
 	}
 
 	/** Replaces where the comments go; the extension tests use a fake instead of Varro. */
@@ -88,6 +83,11 @@ export class ReviewComments implements vscode.Disposable {
 	/** The comments in the diffs now. */
 	all(): ReviewComment[] {
 		return [...this.comments.values()];
+	}
+
+	/** Settles when every Varro call that was started for the comments has finished. */
+	async idle(): Promise<void> {
+		await Promise.all(this.all().map((comment) => comment.queue));
 	}
 
 	/** The diff and side of a document, when it is a side of a current change with a line diff. */
@@ -103,24 +103,29 @@ export class ReviewComments implements vscode.Disposable {
 		if (query.revision === 'empty' || !query.layer) {
 			return undefined;
 		}
+		const { layer } = query;
 		const repo = this.model.changes.find((changes) => changes.repo.path === query.repo);
-		// The HEAD side of a staged rename reads the old path.
-		const file = repo?.files.find((candidate) => (query.revision === 'HEAD' ? (candidate.staged?.oldPath ?? candidate.path) : candidate.path) === query.path);
-		if (!repo || !file?.[query.layer] || !hasLineDiff(file)) {
+		// The HEAD side of a staged rename reads the old path, which a new untracked file can have too.
+		const file = repo?.files.find((candidate) =>
+			query.revision === 'HEAD'
+				? candidate.staged !== undefined && candidate.staged.status !== 'added' && (candidate.staged.oldPath ?? candidate.path) === query.path
+				: candidate[layer] !== undefined && candidate.path === query.path,
+		);
+		if (!repo || !file || !hasLineDiff(file)) {
 			return undefined;
 		}
-		const side: DiffSide = query.revision === 'HEAD' || query.layer === 'unstaged' ? 'old' : 'new';
-		return { ref: { repo, file }, layer: query.layer, side };
+		const side: DiffSide = query.revision === 'HEAD' || layer === 'unstaged' ? 'old' : 'new';
+		return { ref: { repo, file }, layer, side };
 	}
 
 	/** The hunks of a document's diff, with their context lines, take comments. */
 	async commentingRanges(document: vscode.TextDocument): Promise<vscode.Range[]> {
 		const target = this.sink.available() ? this.target(document.uri) : undefined;
-		if (!target) {
+		const hunks = target && (await this.currentHunks(target));
+		if (!target || !hunks) {
 			return [];
 		}
-		const spans = hunkSpans(await this.hunksOf(target), target.side);
-		return spans.map((span) => new vscode.Range(span.start - 1, 0, span.end - 1, 0));
+		return hunkSpans(hunks.hunks, target.side).map((span) => new vscode.Range(span.start - 1, 0, span.end - 1, 0));
 	}
 
 	/** Makes the comment of a new thread and puts it in the chat draft. */
@@ -128,14 +133,22 @@ export class ReviewComments implements vscode.Disposable {
 		if (!text.trim()) {
 			return;
 		}
-		const target = this.target(thread.uri);
-		if (!target || !thread.range) {
+		const target = thread.range && this.target(thread.uri);
+		const [document, read] = target ? await Promise.all([vscode.workspace.openTextDocument(thread.uri), this.currentHunks(target)]) : [];
+		// The file may have changed while its diff was read; the target and the hunks are checked again after that.
+		const latest = this.target(thread.uri);
+		if (!target || !thread.range || !document || !read || !latest || latest.layer !== target.layer || latest.ref.file.path !== target.ref.file.path || !this.isCurrent(latest, read.pending)) {
 			void vscode.window.showWarningMessage('Flat Review: these lines are no longer part of a change. Open the diff again.');
 			return;
 		}
-		const { ref, layer, side } = target;
+		const { ref, layer, side } = latest;
 		const span = { start: thread.range.start.line + 1, end: thread.range.end.line + 1 };
-		const [document, hunks] = await Promise.all([vscode.workspace.openTextDocument(thread.uri), this.hunksOf(target)]);
+		const spans = hunkSpans(read.hunks, side);
+		const inHunk = (line: number) => spans.some((hunk) => line >= hunk.start && line <= hunk.end);
+		if (span.end > document.lineCount || !inHunk(span.start) || !inHunk(span.end)) {
+			void vscode.window.showWarningMessage('Flat Review: comment the lines of a change; the selection starts or ends outside of it.');
+			return;
+		}
 		const lineAt = (line: number) => (line <= document.lineCount ? document.lineAt(line - 1).text : undefined);
 		const path = join(ref.repo.repo.path, ref.file.path);
 		const input: ReviewCommentInput = {
@@ -146,10 +159,10 @@ export class ReviewComments implements vscode.Disposable {
 			side,
 			source: layer,
 			lineRanges: [{ startLine: span.start, endLine: span.end }],
-			excerpt: excerpt(hunks, side, span, lineAt),
+			excerpt: excerpt(read.hunks, side, span, lineAt),
 			comment: text,
 		};
-		const comment = new ReviewComment(input, thread);
+		const comment = new ReviewComment(input, thread, JSON.stringify(read.hunks));
 		this.comments.set(input.id, comment);
 		thread.comments = [comment];
 		thread.canReply = false;
@@ -165,11 +178,13 @@ export class ReviewComments implements vscode.Disposable {
 
 	/** Saves the edited text and replaces the comment in the chat draft with it. */
 	async save(comment: ReviewComment): Promise<void> {
+		if (this.comments.get(comment.input.id) !== comment) {
+			return;
+		}
 		if (!comment.text.trim()) {
 			void vscode.window.showWarningMessage('Flat Review: a review comment needs text. Delete the comment instead.');
 			return;
 		}
-		comment.keepText();
 		comment.input = { ...comment.input, comment: comment.text };
 		comment.mode = vscode.CommentMode.Preview;
 		this.show(comment);
@@ -177,43 +192,64 @@ export class ReviewComments implements vscode.Disposable {
 	}
 
 	cancelEdit(comment: ReviewComment): void {
-		comment.restoreText();
+		comment.body = comment.input.comment;
 		comment.mode = vscode.CommentMode.Preview;
 		this.show(comment);
 	}
 
-	/** Deletes the comment here and from the chat draft; a sent message keeps it. */
-	async delete(comment: ReviewComment): Promise<void> {
+	/** Deletes the comment here and, once its pending Varro calls end, from the chat draft; a sent message keeps it. */
+	delete(comment: ReviewComment): Promise<void> {
+		if (this.comments.get(comment.input.id) !== comment) {
+			return comment.queue;
+		}
 		this.forget(comment.input.id);
-		if (!comment.inChat) {
-			return;
-		}
-		try {
-			await this.sink.remove([comment.input.id]);
-		} catch (error) {
-			void vscode.window.showErrorMessage(`Flat Review: could not remove the comment from the chat draft: ${messageOf(error)}`);
-		}
+		return this.enqueue(comment, async () => {
+			if (comment.accepted === undefined) {
+				return;
+			}
+			try {
+				await this.sink.remove([comment.input.id]);
+			} catch (error) {
+				void vscode.window.showErrorMessage(`Flat Review: could not remove the comment from the chat draft: ${messageOf(error)}`);
+			}
+		});
 	}
 
-	private async send(comment: ReviewComment): Promise<void> {
-		const { id } = comment.input;
-		let problem: string | undefined;
-		try {
-			const result = await this.sink.add([comment.input]);
-			problem = result.accepted.includes(id) ? undefined : (result.rejected.find((item) => item.id === id)?.reason ?? 'Varro did not accept it.');
-		} catch (error) {
-			problem = messageOf(error);
-		}
-		if (this.comments.get(id) !== comment) {
-			// Deleted, sent or dropped while Varro was answering.
-			return;
-		}
-		comment.inChat ||= problem === undefined;
-		comment.label = problem === undefined ? 'In chat draft' : 'Not in chat';
-		this.show(comment);
-		if (problem !== undefined) {
-			void vscode.window.showWarningMessage(`Flat Review: the comment is not in the chat draft: ${problem} Edit and save it to try again.`);
-		}
+	/** Puts the saved text in the chat draft after the earlier calls for the comment. */
+	private send(comment: ReviewComment): Promise<void> {
+		return this.enqueue(comment, async () => {
+			if (this.comments.get(comment.input.id) !== comment) {
+				// Deleted, sent or outdated before its turn.
+				return;
+			}
+			const { input } = comment;
+			let problem: string | undefined;
+			try {
+				const result = await this.sink.add([input]);
+				problem = result.accepted.includes(input.id) ? undefined : (result.rejected.find((item) => item.id === input.id)?.reason ?? 'Varro did not accept it.');
+			} catch (error) {
+				problem = messageOf(error);
+			}
+			if (problem === undefined) {
+				comment.accepted = input.comment;
+			}
+			if (this.comments.get(input.id) !== comment) {
+				// Deleted while Varro was answering: the removal queued after this call takes the comment out again.
+				return;
+			}
+			const previous = comment.accepted !== undefined && comment.accepted !== input.comment;
+			comment.label = problem === undefined ? 'In chat draft' : previous ? 'Previous version in chat draft' : 'Not in chat';
+			this.show(comment);
+			if (problem !== undefined) {
+				const where = previous ? 'The chat draft keeps the previous version of the comment' : 'The comment is not in the chat draft';
+				void vscode.window.showWarningMessage(`Flat Review: ${where}: ${problem} Edit and save it to try again.`);
+			}
+		});
+	}
+
+	private enqueue(comment: ReviewComment, call: () => Promise<void>): Promise<void> {
+		comment.queue = comment.queue.then(call).catch((error: unknown) => this.log.error(`Review comment ${comment.input.id}: ${messageOf(error)}`));
+		return comment.queue;
 	}
 
 	/** Shows the changed comment; a thread updates only when its comments are set again. */
@@ -232,32 +268,76 @@ export class ReviewComments implements vscode.Disposable {
 		}
 	}
 
-	private hunksOf({ ref, layer }: CommentTarget): Promise<Hunk[]> {
-		const key = JSON.stringify([ref.repo.repo.path, layer, ref.file.path]);
+	private hunksKey({ ref, layer }: CommentTarget): string {
+		return JSON.stringify([ref.repo.repo.path, layer, ref.file.path]);
+	}
+
+	private hunksOf(target: CommentTarget): Promise<Hunk[] | undefined> {
+		const key = this.hunksKey(target);
 		let hunks = this.hunks.get(key);
 		if (!hunks) {
+			const { ref, layer } = target;
 			hunks = readHunks(ref.repo.repo.path, ref.file, layer).catch((error: unknown) => {
 				this.log.warn(`Could not read the diff of ${ref.file.path}: ${messageOf(error)}`);
 				this.hunks.delete(key);
-				return [];
+				return undefined;
 			});
 			this.hunks.set(key, hunks);
 		}
 		return hunks;
 	}
 
-	/** Drops the hunks of the repositories read again and the comments whose diff is gone. */
-	private modelChanged(repoPaths: ReadonlySet<string>): void {
+	/** Whether no refresh dropped the hunks that a read gave, so they are still the diff of the model. */
+	private isCurrent(target: CommentTarget, pending: Promise<Hunk[] | undefined>): boolean {
+		return this.hunks.get(this.hunksKey(target)) === pending;
+	}
+
+	/** The hunks of the diff as the model has it now; a refresh during the read makes it read them again. */
+	private async currentHunks(target: CommentTarget): Promise<{ hunks: Hunk[]; pending: Promise<Hunk[] | undefined> } | undefined> {
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const pending = this.hunksOf(target);
+			const hunks = await pending;
+			if (!hunks) {
+				return undefined;
+			}
+			if (this.isCurrent(target, pending)) {
+				return { hunks, pending };
+			}
+		}
+		return undefined;
+	}
+
+	/**
+	 * Drops the hunks of the repositories read again, lets the editors ask for their commenting ranges again, and takes
+	 * the comments whose diff is gone or changed out of the diffs. A repository that could not be read keeps them.
+	 */
+	private async modelChanged(repoPaths: ReadonlySet<string>): Promise<void> {
 		for (const key of this.hunks.keys()) {
 			if (repoPaths.has((JSON.parse(key) as string[])[0])) {
 				this.hunks.delete(key);
 			}
 		}
-		for (const comment of this.all()) {
-			if (!this.target(comment.thread.uri)) {
-				this.forget(comment.input.id);
-			}
+		// Setting the provider again is how an extension tells VS Code that the ranges changed.
+		this.controller.commentingRangeProvider = this.rangeProvider;
+		if (this.model.error) {
+			return;
 		}
+		await Promise.all(
+			this.all().map(async (comment) => {
+				const { repository, id } = comment.input;
+				if (!repoPaths.has(repository) || this.model.changes.some((changes) => changes.repo.path === repository && changes.error)) {
+					return;
+				}
+				const target = this.target(comment.thread.uri);
+				const hunks = target && (await this.currentHunks(target));
+				if (target && !hunks) {
+					return;
+				}
+				if (this.comments.get(id) === comment && (!hunks || JSON.stringify(hunks.hunks) !== comment.snapshot)) {
+					this.forget(id);
+				}
+			}),
+		);
 	}
 
 	dispose(): void {
