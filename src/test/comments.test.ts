@@ -283,4 +283,10 @@ suite('review comments', function () {
 			await api.model.refresh();
 		}
 	});
+
+	test('leaves out the line where a selection of whole lines ends', async () => {
+		const thread = api.comments.controller.createCommentThread(workingUri('app.txt'), new vscode.Range(0, 0, 2, 0), []);
+		await vscode.commands.executeCommand('flatReview.addComment', { thread, text: 'Two lines' });
+		assert.deepStrictEqual(varro.added.map((input) => input.lineRanges), [[{ startLine: 1, endLine: 2 }]]);
+	});
 });

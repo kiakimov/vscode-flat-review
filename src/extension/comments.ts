@@ -125,7 +125,12 @@ export class ReviewComments implements vscode.Disposable {
 		if (!target || !hunks) {
 			return [];
 		}
-		return hunkSpans(hunks.hunks, target.side).map((span) => new vscode.Range(span.start - 1, 0, span.end - 1, 0));
+		// A range ends at the end of its last line: VS Code clips a selection to it, and a clipped end at the start of a
+		// line would leave that line out.
+		const lastLine = document.lineCount - 1;
+		return hunkSpans(hunks.hunks, target.side)
+			.filter((span) => span.start - 1 <= lastLine)
+			.map((span) => new vscode.Range(new vscode.Position(span.start - 1, 0), document.lineAt(Math.min(span.end - 1, lastLine)).range.end));
 	}
 
 	/** Makes the comment of a new thread and puts it in the chat draft. */
@@ -142,7 +147,9 @@ export class ReviewComments implements vscode.Disposable {
 			return;
 		}
 		const { ref, layer, side } = latest;
-		const span = { start: thread.range.start.line + 1, end: thread.range.end.line + 1 };
+		// A selection of whole lines ends at the start of the next line, which is not selected.
+		const { start, end } = thread.range;
+		const span = { start: start.line + 1, end: end.line + (end.character === 0 && end.line > start.line ? 0 : 1) };
 		const spans = hunkSpans(read.hunks, side);
 		const inHunk = (line: number) => spans.some((hunk) => line >= hunk.start && line <= hunk.end);
 		if (span.end > document.lineCount || !inHunk(span.start) || !inHunk(span.end)) {
