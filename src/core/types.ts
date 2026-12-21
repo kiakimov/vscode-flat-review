@@ -51,8 +51,6 @@ export interface RepoChanges {
 	ahead: number;
 	behind: number;
 	files: ChangedFile[];
-	/** How many changed paths the exclude patterns hide. */
-	excludedCount: number;
 	/** Why the changes of the repository could not be read. */
 	error?: string;
 }

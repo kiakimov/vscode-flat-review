@@ -16,9 +16,9 @@ process.on('exit', () => {
 		rmSync(fixture.base, { recursive: true, force: true });
 	}
 });
-write(join(superproject.superproject, '.vscode', 'settings.json'), JSON.stringify({
-	'flatReview.excludes': ['.vscode'],
-}));
+// Tests write workspace settings into .vscode; Git ignores the folder, so it is never listed.
+write(join(superproject.superproject, '.git', 'info', 'exclude'), '.vscode/\n');
+write(join(superproject.superproject, '.vscode', 'settings.json'), '{}');
 
 const shared = {
 	launchArgs: ['--disable-workspace-trust', '--disable-extensions'],

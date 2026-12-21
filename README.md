@@ -3,7 +3,8 @@
 Review uncommitted changes in VS Code across every repository and submodule in a folder.
 Flat Review lists the changed repositories and their files and opens a file in the native diff editor, where its
 working copy stays editable. A partially staged file opens in the multi-file diff editor with its unstaged and staged
-parts as two blocks. The editor toolbar stages, unstages or discards the file.
+parts as two blocks. The editor toolbar stages, unstages or discards the file. The [Commit](#commit) section commits
+the staged changes of several repositories with one message.
 
 For a partially staged file, the editor's `...` menu switches between both parts together and one part at a time.
 In the second view the file opens in the regular diff editor, and the same menu shows the staged or the unstaged part.
@@ -15,11 +16,71 @@ folder are joined into one row when `explorer.compactFolders` is on, as in the E
 status and line counts first and then its folder; a folder path longer than three folders is shortened in the middle,
 for example `src/…/billing/service`. The tooltip shows the whole path.
 
+Flat Review lists every change that Git reports. Untracked files that Git ignores are not listed. To keep generated
+files out of the list, ignore them in `.gitignore` or `.git/info/exclude`. A tracked file that matches an ignore
+pattern is still listed when it changes, as in `git status`.
+
+The checkbox of a file stages or unstages it. The checkbox of a repository stages every listed file of the repository,
+or unstages them all when every file is staged already; its tooltip shows how many files are staged. Conflicted files
+are skipped: stage each one on its own after you resolve it.
+
 The HEAD and index sides of a diff are read-only and have breadcrumbs with the file's path in the workspace.
 In the two blocks of a partially staged file they carry the file's full path instead, so VS Code shows each block as a
 change to the file rather than as a renamed file.
 VS Code decodes them as it decodes the working file, so `files.encoding` applies to both sides, and a binary file
 shows as binary.
+
+## Commit
+
+The `$(git-commit)` button in the view title opens the Commit section under the file list and puts the cursor in the
+summary; a second click closes it. **Close Commit** (`$(close)`) in the title of the section also closes it, and
+**Flat Review: Commit Staged Changes** in the Command Palette opens it.
+
+1. The section lists each repository with staged changes as a small chip with its number of staged files.
+   Click `×` on a chip to leave the repository out of the commit; click the dimmed chip to include it again.
+   A click on `×` does not change what is staged in the repository. One exception: when a submodule is committed
+   and its superproject has the submodule staged, the superproject gets the new commit staged, also when it is left out.
+2. Type a summary and, if you like, a description. The description becomes the body of the commit message.
+   Or click **Generate**: [OpenCode](https://opencode.ai) writes both from the staged changes of the included
+   repositories (see [Generated messages](#generated-messages)).
+3. Click **Commit** or press `Cmd+Enter` (`Ctrl+Enter`). Each included repository gets one commit of its staged
+   changes at its current HEAD, all with the same message.
+
+Before the commit, Flat Review reads the repositories again, so the commit covers what is staged at that moment.
+While the commit runs, the message and the chips cannot be changed.
+
+Submodules are committed before their superprojects. When the superproject has the submodule staged, it is staged
+again at the new commit, so the superproject records the commit just made. A conflict or a staged removal of the
+submodule in the superproject is left as it is. A commit at a detached HEAD asks for a confirmation first.
+
+When a commit fails, for example because of a hook or an unresolved conflict, the other repositories are still
+committed, and nothing is undone. The message stays in the section, so the next **Commit** covers the remaining
+repositories. **Show Output** in the error message opens the Flat Review output with the full error. After every
+commit succeeds, the message is cleared and the section closes.
+
+The message is kept while you write it, also when the section closes or the window reloads. The repositories you
+left out are included again when the section closes.
+
+### Generated messages
+
+**Generate** runs `opencode run` with the staged diff of the included repositories and puts the answer in the summary
+and the description, in place of what they held. While it runs, the button turns into **Cancel**. The `opencode`
+command must be in the PATH of VS Code, and OpenCode must have a model it can use.
+
+- `flatReview.commitMessage.model`: the model, as `provider/model` or `provider/model#variant`, the same form as
+  `opencode run --model`. Empty uses the default model of OpenCode.
+- `flatReview.commitMessage.prompt`: the instructions for the model. The default asks for a Conventional Commits
+  summary in English and a short description of why the change is made. Flat Review adds the answer format and the
+  diff after them, so an edited prompt still gives an answer it can read.
+
+The model gets no tools. OpenCode runs in a folder of Flat Review's own storage with the hidden agent
+`flat-review-commit-message`, whose rules deny every action, so text in the diff cannot make the model run commands
+or change files. Your global OpenCode configuration and instructions still apply; a global policy can only deny more.
+
+The diff goes to the provider of the model, as with any OpenCode prompt. A diff longer than 120 000 characters is cut;
+the file statistics of every repository still go in, up to 200 files each. Each generation is an archived OpenCode
+session, so it stays out of the session list. **Cancel** and the timeout of 3 minutes stop the `opencode` process; the
+shared OpenCode service may still finish the answer it was writing, but Flat Review drops it.
 
 ## Review comments
 
@@ -87,6 +148,8 @@ Flat Review does not change them for you.
   Edits of the file after that do not change them. The hunks of a file with unsaved edits come from the saved file.
 - A row of a VS Code tree view has one line, so the list cannot show a file's folder under its name.
   The list shows the shortened folder after the line counts, and the tooltip shows the whole path.
+- Staging a deleted file whose path is now a folder stages the files in that folder too, as `git add` does.
+  If such a folder holds a repository of its own, Git stages that repository as a submodule commit.
 - Line counts of untracked files are computed without Git, so `.gitattributes` settings such as `binary` or `-diff`
   do not apply to them. A file with a NUL byte in its first 8000 bytes counts as binary, as in Git.
 

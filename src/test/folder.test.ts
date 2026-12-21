@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { commitAll, run, write } from './gitFixture';
-import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, openTabs, totalFiles, waitFor, waitForQuiet } from './helpers';
+import { activateExtension, badgeOf, editAndSave, fileNode, filesOf, repoNames, openTabs, TestNode, totalFiles, waitFor, waitForQuiet } from './helpers';
 
 // The workspace is a folder that is not a repository, with the repositories app, tools and notes/nested/repo3.
 // Only app.txt in app is changed; every test leaves the repositories in that state.
@@ -104,6 +104,105 @@ suite('folder of repositories', function () {
 		} finally {
 			rmSync(cloned, { recursive: true, force: true });
 		}
+	});
+
+	const repoNode = (name: string): TestNode => {
+		const node = (api.tree.getChildren() as TestNode[]).find((candidate) => candidate.changes?.repo.name === name);
+		assert.ok(node, `${name} is not listed`);
+		return node;
+	};
+	const repoCheckbox = (name: string) => api.tree.getTreeItem(repoNode(name) as never).checkboxState as { state: vscode.TreeItemCheckboxState; tooltip: string };
+
+	test('the repository checkbox stages and unstages every listed file of the repository', async () => {
+		write(join(tools, 'new.txt'), 'new\n');
+		await changeTools();
+		assert.deepStrictEqual(repoCheckbox('tools'), { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: 'Nothing staged — click to stage all 2' });
+
+		await api.stageRepo(repoNode('tools') as never, true);
+		assert.strictEqual(statusOf(tools), 'A  new.txt\nM  tool.txt');
+		assert.deepStrictEqual(repoCheckbox('tools'), { state: vscode.TreeItemCheckboxState.Checked, tooltip: 'All 2 staged — click to unstage all' });
+
+		run(tools, 'reset', '-q', '--', 'new.txt');
+		await vscode.commands.executeCommand('flatReview.refresh');
+		assert.deepStrictEqual(repoCheckbox('tools'), { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: '1 of 2 staged — click to stage the rest' });
+
+		await api.stageRepo(repoNode('tools') as never, true);
+		await api.stageRepo(repoNode('tools') as never, false);
+		assert.strictEqual(statusOf(tools), ' M tool.txt\n?? new.txt');
+	});
+
+	test('the repository checkbox leaves alone a file that a merge made conflicted after the last refresh', async () => {
+		const config = () => vscode.workspace.getConfiguration('flatReview');
+		const head = run(tools, 'rev-parse', 'HEAD').trim();
+		// Without automatic refreshes the list keeps showing tool.txt as a plain change after the merge.
+		await config().update('autoRefresh', false, vscode.ConfigurationTarget.Global);
+		try {
+			run(tools, 'checkout', '-q', '-b', 'theirs');
+			write(join(tools, 'tool.txt'), 'theirs\n');
+			commitAll(tools, 'theirs');
+			run(tools, 'checkout', '-q', 'main');
+			await changeTools();
+			commitAll(tools, 'ours');
+			assert.throws(() => run(tools, 'merge', '-q', 'theirs'));
+
+			await api.stageRepo(repoNode('tools') as never, true);
+			assert.notStrictEqual(run(tools, 'ls-files', '--unmerged', '--', 'tool.txt'), '');
+		} finally {
+			run(tools, 'reset', '-q', '--hard', head);
+			run(tools, 'branch', '-q', '-D', 'theirs');
+			await config().update('autoRefresh', undefined, vscode.ConfigurationTarget.Global);
+		}
+	});
+
+	/** The commit command runs Git without the fixture's identity, so the repositories get their own. */
+	const setIdentity = (repo: string) => {
+		run(repo, 'config', 'user.name', 'Flat Review Test');
+		run(repo, 'config', 'user.email', 'test@example.com');
+		run(repo, 'config', 'commit.gpgsign', 'false');
+	};
+
+	/** Stages a new file in app and the change of tools, runs the body, then puts both repositories back. */
+	const withStagedRepos = async (body: () => Promise<void>) => {
+		const heads = [app, tools].map((repo) => run(repo, 'rev-parse', 'HEAD').trim());
+		[app, tools].forEach(setIdentity);
+		write(join(app, 'staged.txt'), 'staged in app\n');
+		run(app, 'add', 'staged.txt');
+		write(join(tools, 'tool.txt'), 'tool\nchanged\n');
+		run(tools, 'add', 'tool.txt');
+		await vscode.commands.executeCommand('flatReview.refresh');
+		try {
+			await body();
+		} finally {
+			// A mixed reset keeps the working files, so app.txt stays changed; the new file goes away.
+			run(app, 'reset', '-q', heads[0]);
+			rmSync(join(app, 'staged.txt'), { force: true });
+			run(tools, 'reset', '-q', '--hard', heads[1]);
+		}
+	};
+
+	const messageOf = (repo: string) => run(repo, 'log', '-1', '--format=%B').trimEnd();
+
+	test('commits the staged changes of every repository with one message', async () => {
+		await withStagedRepos(async () => {
+			const outcome = (await vscode.commands.executeCommand('flatReview.commit', { summary: 'feat: both', description: 'One message for both.' })) as { committed: string[]; failed: string[] };
+			assert.deepStrictEqual([outcome.committed.length, outcome.failed], [2, []]);
+			assert.strictEqual(messageOf(app), 'feat: both\n\nOne message for both.');
+			assert.strictEqual(messageOf(tools), 'feat: both\n\nOne message for both.');
+			// Only the staged file was committed: app.txt is still changed, and tools has nothing left.
+			assert.strictEqual(statusOf(app), ' M app.txt');
+			assert.deepStrictEqual(repoNames(api), ['app']);
+		});
+	});
+
+	test('leaves an excluded repository out of the commit, with its changes staged', async () => {
+		await withStagedRepos(async () => {
+			const toolsHead = run(tools, 'rev-parse', 'HEAD').trim();
+			const outcome = (await vscode.commands.executeCommand('flatReview.commit', { summary: 'feat: app only', excluded: [tools] })) as { committed: string[] };
+			assert.deepStrictEqual(outcome.committed, [app]);
+			assert.strictEqual(messageOf(app), 'feat: app only');
+			assert.strictEqual(run(tools, 'rev-parse', 'HEAD').trim(), toolsHead);
+			assert.strictEqual(statusOf(tools), 'M  tool.txt');
+		});
 	});
 
 	test('a commit leaves the committed repository out of the list', async () => {

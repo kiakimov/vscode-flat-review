@@ -20,7 +20,7 @@ function stagedPaths(file: ChangedFile): string[] {
 
 /** Stages every remaining change of the file, a deletion included. The working file is not changed. */
 export function stageFile(repoPath: string, file: ChangedFile): Promise<void> {
-	return runChecked(repoPath, ['add', '-A', '--', file.path]);
+	return stageFiles(repoPath, [file]);
 }
 
 /**
@@ -28,7 +28,53 @@ export function stageFile(repoPath: string, file: ChangedFile): Promise<void> {
  * Without a commit Git resets the path to the empty tree, so a new file only leaves the index.
  */
 export function unstageFile(repoPath: string, file: ChangedFile): Promise<void> {
-	return runChecked(repoPath, ['reset', '--quiet', '--', ...stagedPaths(file)]);
+	return unstageFiles(repoPath, [file]);
+}
+
+/** Total length of the paths in one Git call, under the Windows command line limit of 32767 characters. */
+const MAX_PATHS_LENGTH = 24_000;
+
+/** Splits paths into groups short enough for one command line; a longer single path gets a group of its own. */
+export function pathChunks(paths: string[], maxLength = MAX_PATHS_LENGTH): string[][] {
+	const chunks: string[][] = [];
+	let current: string[] = [];
+	let length = 0;
+	for (const path of paths) {
+		if (current.length > 0 && length + path.length + 1 > maxLength) {
+			chunks.push(current);
+			current = [];
+			length = 0;
+		}
+		current.push(path);
+		length += path.length + 1;
+	}
+	if (current.length > 0) {
+		chunks.push(current);
+	}
+	return chunks;
+}
+
+/** Stages every remaining change of the files, with as few Git calls as the command line allows. */
+export async function stageFiles(repoPath: string, files: ChangedFile[]): Promise<void> {
+	for (const paths of pathChunks(files.map((file) => file.path))) {
+		await runChecked(repoPath, ['add', '-A', '--', ...paths]);
+	}
+}
+
+/** Paths with a merge conflict in the index now; a merge after the last refresh can add some to the listed changes. */
+export async function conflictedPaths(repoPath: string): Promise<Set<string>> {
+	const result = await runGit(repoPath, ['ls-files', '--unmerged', '-z']);
+	if (result.code !== 0) {
+		throw new StagingError(result.stderr.trim() || `git ls-files exited with ${result.code}`);
+	}
+	return new Set(result.stdout.split('\0').filter(Boolean).map((entry) => entry.slice(entry.indexOf('\t') + 1)));
+}
+
+/** Moves the staged changes of the files back to the working tree, with as few Git calls as possible. */
+export async function unstageFiles(repoPath: string, files: ChangedFile[]): Promise<void> {
+	for (const paths of pathChunks(files.flatMap(stagedPaths))) {
+		await runChecked(repoPath, ['reset', '--quiet', '--', ...paths]);
+	}
 }
 
 /**

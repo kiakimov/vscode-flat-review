@@ -1,6 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 
 const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
+
+const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' });
 
 let gitBinary = 'git';
 
@@ -30,7 +32,7 @@ export function runGitBytes(cwd: string, args: string[]): Promise<{ code: number
 		const child = execFile(
 			gitBinary,
 			['-c', 'core.quotepath=false', '-C', cwd, ...args],
-			{ maxBuffer: MAX_OUTPUT_BYTES, encoding: 'buffer', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } },
+			{ maxBuffer: MAX_OUTPUT_BYTES, encoding: 'buffer', env: gitEnv() },
 			(error, stdout, stderr) => {
 				const err = stderr.toString('utf8');
 				if (!error) {
@@ -44,6 +46,38 @@ export function runGitBytes(cwd: string, args: string[]): Promise<{ code: number
 		// Git reads standard input for some arguments, such as a file named `-`; an open pipe would make it wait forever.
 		child.stdin?.on('error', () => undefined);
 		child.stdin?.end();
+	});
+}
+
+/**
+ * Runs Git and keeps at most `maxBytes` of its output. Git is stopped as soon as its output reaches the limit, so a
+ * large output is never held in memory; `truncated` says that the output was cut.
+ */
+export function runGitLimited(cwd: string, args: string[], maxBytes: number): Promise<GitResult & { truncated: boolean }> {
+	return new Promise((resolve) => {
+		const child = spawn(gitBinary, ['-c', 'core.quotepath=false', '-C', cwd, ...args], { env: gitEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		let size = 0;
+		let truncated = false;
+		child.stdout.on('data', (chunk: Buffer) => {
+			if (truncated) {
+				return;
+			}
+			if (size + chunk.length > maxBytes) {
+				stdout.push(chunk.subarray(0, maxBytes - size));
+				truncated = true;
+				child.kill();
+				return;
+			}
+			stdout.push(chunk);
+			size += chunk.length;
+		});
+		child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+		child.on('error', (error) => resolve({ code: -1, stdout: '', stderr: error.message, truncated: false }));
+		child.on('close', (code) =>
+			resolve({ code: truncated ? 0 : (code ?? -1), stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'), truncated }),
+		);
 	});
 }
 

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Parts of the repository discovery, Git process, diff statistics and exclude-pattern code, the build and
+Parts of the repository discovery, Git process and diff statistics code, the build and
 test setup, and the test fixtures are derived from AllDiffer
 (https://github.com/ichir0roie/vscode-extension-alldiffer, commit f3f87fcdf2eea2d4f3db7c7a555f46d67730e6e5),
 used under the MIT License below.

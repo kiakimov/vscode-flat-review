@@ -1,15 +1,16 @@
 import * as assert from 'assert';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
-import { excludeMatcher } from '../core/exclude';
+import { commitRepos } from '../core/commit';
+import { buildPrompt, generateCommitMessage, MESSAGE_AGENT, parseMessage, prepareHome, readRunOutput, runOpencode, stagedDiff } from '../core/commitMessage';
 import { buildFileTree, FolderEntry, shortenFolder } from '../core/fileTree';
 import { addedFileHunks, excerpt, hunkSpans, parseHunks, readLayerDiff } from '../core/hunks';
 import { gitlinkPaths, parseRawNumstat } from '../core/patch';
 import { isWithin, sameUriPath, toRepoPath } from '../core/paths';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
-import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
+import { discardUnstaged, pathChunks, stageFile, stageFiles, StagingError, unstageFile, unstageFiles } from '../core/staging';
 import { parseBranchLine, parseStatus } from '../core/status';
 import { ChangedFile, Layer, RepoChanges, stageState } from '../core/types';
 import { commitAll, createFixture, createFolderFixture, Fixture, FolderFixture, run, write } from './gitFixture';
@@ -75,16 +76,6 @@ suite('core: parsing', () => {
 		assert.strictEqual(toRepoPath('/other/a.ts', [{ from: '/var/project', to: '/private/var/project' }]), '/other/a.ts');
 	});
 
-	test('excludeMatcher matches names without slash and paths with slash', () => {
-		const isExcluded = excludeMatcher(['tests', 'test_*', '/module/tests/*']);
-		assert.ok(isExcluded('src/tests/a.ts'));
-		assert.ok(isExcluded('src/test_a.py'));
-		assert.ok(isExcluded('module/tests/a.py'));
-		assert.ok(isExcluded('module/tests'));
-		assert.ok(!isExcluded('src/contest.py'));
-		assert.ok(!excludeMatcher(['module/tests/*'])('other/module/tests/a.py'));
-		assert.ok(!excludeMatcher([])('anything'));
-	});
 });
 
 suite('core: URI paths', () => {
@@ -161,7 +152,7 @@ suite('core: collecting changes', function () {
 	});
 
 	test('splits staged, unstaged, partial, renamed, deleted and untracked changes', async () => {
-		const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: [] });
+		const [superproject] = await collectChanges(await listRepos(fixture.superproject));
 		assert.strictEqual(superproject.error, undefined);
 		assert.strictEqual(superproject.branch, 'main');
 
@@ -184,7 +175,7 @@ suite('core: collecting changes', function () {
 	});
 
 	test('lists a dirty submodule in the submodule only', async () => {
-		const [superproject, library] = await collectChanges(await listRepos(fixture.superproject), { excludes: [] });
+		const [superproject, library] = await collectChanges(await listRepos(fixture.superproject));
 		assert.ok(superproject.files.every((file) => file.path !== 'libs/library'));
 		assert.deepStrictEqual(library.files.map((file) => [file.path, stageState(file), file.unstaged?.additions]), [['lib.txt', 'unstaged', 1]]);
 	});
@@ -192,7 +183,7 @@ suite('core: collecting changes', function () {
 	test('marks a moved submodule commit as a submodule change', async () => {
 		run(fixture.library, 'commit', '-q', '-am', 'library: three');
 		try {
-			const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: [] });
+			const [superproject] = await collectChanges(await listRepos(fixture.superproject));
 			const submodule = fileOf(superproject, 'libs/library');
 			assert.deepStrictEqual([submodule.submodule, stageState(submodule)], [true, 'unstaged']);
 		} finally {
@@ -200,15 +191,25 @@ suite('core: collecting changes', function () {
 		}
 	});
 
-	test('hides excluded paths and reports them', async () => {
-		const [superproject] = await collectChanges(await listRepos(fixture.superproject), { excludes: ['tests'] });
-		assert.ok(superproject.files.every((file) => !file.path.startsWith('tests/')));
-		assert.strictEqual(superproject.excludedCount, 1);
+	test('leaves out the untracked files Git ignores, but lists a changed tracked file that matches an ignore pattern', async () => {
+		const ignoreFile = join(fixture.superproject, '.git', 'info', 'exclude');
+		const before = readFileSync(ignoreFile, 'utf8');
+		write(join(fixture.superproject, 'build.log'), 'ignored\n');
+		write(ignoreFile, `${before}*.log\ntests/\n`);
+		try {
+			const [superproject] = await collectChanges(await listRepos(fixture.superproject));
+			const paths = superproject.files.map((file) => file.path);
+			assert.ok(!paths.includes('build.log'), paths.join(', '));
+			assert.ok(paths.includes('tests/test_app.txt'), paths.join(', '));
+		} finally {
+			write(ignoreFile, before);
+			rmSync(join(fixture.superproject, 'build.log'));
+		}
 	});
 
 	test('reports a repository that cannot be read without stopping the others', async () => {
 		const missing = join(fixture.base, 'missing');
-		const changes = await collectChanges([{ name: 'missing', path: missing }, ...(await listRepos(fixture.superproject))], { excludes: [] });
+		const changes = await collectChanges([{ name: 'missing', path: missing }, ...(await listRepos(fixture.superproject))]);
 		assert.ok(changes[0].error);
 		assert.strictEqual(changes[1].error, undefined);
 	});
@@ -219,7 +220,7 @@ suite('core: collecting changes', function () {
 		run(fresh, 'init', '-q', '-b', 'main');
 		write(join(fresh, 'staged.txt'), 'staged\n');
 		run(fresh, 'add', 'staged.txt');
-		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
+		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }]);
 		assert.strictEqual(changes.error, undefined);
 		assert.strictEqual(changes.branch, 'main');
 		assert.deepStrictEqual(changes.files.map((file) => [file.path, stageState(file), file.staged?.status]), [['staged.txt', 'staged', 'added']]);
@@ -275,7 +276,7 @@ suite('core: folder of repositories', function () {
 	});
 
 	test('collects only the repositories with changes as changed', async () => {
-		const changes = await collectChanges((await listWorkspaceRepos([fixture.workspace])).repos, { excludes: [] });
+		const changes = await collectChanges((await listWorkspaceRepos([fixture.workspace])).repos);
 		assert.deepStrictEqual(changes.filter((repo) => repo.files.length > 0).map((repo) => repo.repo.name), ['app']);
 	});
 });
@@ -285,7 +286,7 @@ suite('core: staging', function () {
 	let base: string;
 	let repo: string;
 
-	const changesOf = async (): Promise<RepoChanges> => (await collectChanges([{ name: 'repo', path: repo }], { excludes: [] }))[0];
+	const changesOf = async (): Promise<RepoChanges> => (await collectChanges([{ name: 'repo', path: repo }]))[0];
 
 	setup(() => {
 		base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-staging-')));
@@ -455,12 +456,375 @@ suite('core: staging', function () {
 		write(join(fresh, 'x.txt'), 'x\n');
 		run(fresh, 'add', 'x.txt');
 		write(join(fresh, 'x.txt'), 'x\ny\n');
-		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
+		const [changes] = await collectChanges([{ name: 'fresh', path: fresh }]);
 		await unstageFile(fresh, fileOf(changes, 'x.txt'));
-		const [after] = await collectChanges([{ name: 'fresh', path: fresh }], { excludes: [] });
+		const [after] = await collectChanges([{ name: 'fresh', path: fresh }]);
 		assert.deepStrictEqual(after.files.map((file) => [file.path, file.untracked]), [['x.txt', true]]);
 	});
+
+	test('stages and unstages several files in one call, both paths of a rename included', async () => {
+		write(join(repo, 'a.txt'), 'one\ntwo\n');
+		write(join(repo, 'new.txt'), 'new\n');
+		run(repo, 'mv', 'old.txt', 'moved.txt');
+		await stageFiles(repo, (await changesOf()).files);
+		assert.deepStrictEqual((await changesOf()).files.map((file) => [file.path, stageState(file)]), [['a.txt', 'staged'], ['moved.txt', 'staged'], ['new.txt', 'staged']]);
+		await unstageFiles(repo, (await changesOf()).files);
+		const files = (await changesOf()).files.map((file) => [file.path, stageState(file), file.untracked]);
+		assert.deepStrictEqual(files, [['a.txt', 'unstaged', false], ['moved.txt', 'unstaged', true], ['new.txt', 'unstaged', true], ['old.txt', 'unstaged', false]]);
+	});
+
+	test('pathChunks keeps each group under the length limit and gives a longer path its own group', () => {
+		assert.deepStrictEqual(pathChunks(['aaa', 'bb', 'c'], 7), [['aaa', 'bb'], ['c']]);
+		assert.deepStrictEqual(pathChunks(['x'.repeat(10), 'y'], 5), [['x'.repeat(10)], ['y']]);
+		assert.deepStrictEqual(pathChunks([]), []);
+	});
 });
+
+suite('core: commit', function () {
+	this.timeout(60_000);
+	let base: string;
+
+	/** Git in the code under test runs without the fixture's identity, so each repository gets its own. */
+	const setIdentity = (repo: string) => {
+		run(repo, 'config', 'user.name', 'Flat Review Test');
+		run(repo, 'config', 'user.email', 'test@example.com');
+		run(repo, 'config', 'commit.gpgsign', 'false');
+	};
+
+	const createRepo = (name: string): string => {
+		const repo = join(base, name);
+		mkdirSync(repo);
+		run(repo, 'init', '-q', '-b', 'main');
+		setIdentity(repo);
+		write(join(repo, 'a.txt'), 'one\n');
+		commitAll(repo, 'first');
+		return repo;
+	};
+
+	const messageOf = (repo: string) => run(repo, 'log', '-1', '--format=%B').trimEnd();
+	const commitCount = (repo: string) => Number(run(repo, 'rev-list', '--count', 'HEAD').trim());
+
+	/** A superproject with a submodule that has a staged change. */
+	const createSuperproject = () => {
+		const upstream = createRepo('upstream');
+		const parent = createRepo('parent');
+		run(parent, 'submodule', 'add', '-q', upstream, 'sub');
+		commitAll(parent, 'add sub');
+		const sub = join(parent, 'sub');
+		setIdentity(sub);
+		write(join(sub, 'a.txt'), 'one\nsub\n');
+		run(sub, 'add', 'a.txt');
+		return { parent, sub };
+	};
+
+	setup(() => {
+		base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-commit-')));
+	});
+
+	teardown(() => {
+		rmSync(base, { recursive: true, force: true });
+	});
+
+	test('commits only the staged changes of each repository, with the description as the body', async () => {
+		const first = createRepo('first');
+		const second = createRepo('second');
+		write(join(first, 'a.txt'), 'one\nstaged\n');
+		run(first, 'add', 'a.txt');
+		write(join(first, 'a.txt'), 'one\nstaged\nunstaged\n');
+		write(join(second, 'new.txt'), 'new\n');
+		run(second, 'add', 'new.txt');
+
+		const results = await commitRepos([{ path: first }, { path: second }], { summary: ' feat: both ', description: 'Why it changed.\n\nMore detail.' });
+		assert.deepStrictEqual(results.map((result) => result.error), [undefined, undefined]);
+		for (const repo of [first, second]) {
+			assert.strictEqual(messageOf(repo), 'feat: both\n\nWhy it changed.\n\nMore detail.');
+		}
+		assert.strictEqual(run(first, 'status', '--porcelain=v1').trimEnd(), ' M a.txt');
+		assert.strictEqual(run(first, 'show', 'HEAD:a.txt'), 'one\nstaged\n');
+	});
+
+	test('a blank description leaves the message with the summary only, and an empty summary is refused', async () => {
+		const repo = createRepo('repo');
+		write(join(repo, 'a.txt'), 'two\n');
+		run(repo, 'add', 'a.txt');
+		await assert.rejects(commitRepos([{ path: repo }], { summary: '  ' }), /summary is empty/);
+		await commitRepos([{ path: repo }], { summary: 'fix: only', description: ' \n ' });
+		assert.strictEqual(messageOf(repo), 'fix: only');
+	});
+
+	test('a failing hook stops only its own repository and reports what the hook wrote', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const refused = createRepo('refused');
+		const accepted = createRepo('accepted');
+		for (const repo of [refused, accepted]) {
+			write(join(repo, 'a.txt'), 'changed\n');
+			run(repo, 'add', 'a.txt');
+		}
+		const hook = join(refused, '.git', 'hooks', 'pre-commit');
+		write(hook, '#!/bin/sh\necho "hook says no" >&2\nexit 1\n');
+		chmodSync(hook, 0o755);
+
+		const results = await commitRepos([{ path: refused }, { path: accepted }], { summary: 'feat: try' });
+		const resultOf = (path: string) => results.find((result) => result.path === path);
+		assert.match(resultOf(refused)?.error ?? '', /hook says no/);
+		assert.strictEqual(resultOf(accepted)?.error, undefined);
+		assert.deepStrictEqual([commitCount(refused), commitCount(accepted)], [1, 2]);
+	});
+
+	test('commits a submodule before its superproject and records its new commit there when it was staged', async () => {
+		const { parent, sub } = createSuperproject();
+		// The superproject already has a staged move of the submodule to an earlier commit.
+		commitAll(sub, 'sub: earlier');
+		run(parent, 'add', 'sub');
+		write(join(sub, 'a.txt'), 'one\nsub\nlater\n');
+		run(sub, 'add', 'a.txt');
+
+		const results = await commitRepos([{ path: parent }, { path: sub, parent }], { summary: 'chore: both' });
+		assert.deepStrictEqual(results.map((result) => [result.path, result.error, result.pointerUpdated]), [[sub, undefined, true], [parent, undefined, undefined]]);
+		assert.strictEqual(run(parent, 'rev-parse', 'HEAD:sub').trim(), run(sub, 'rev-parse', 'HEAD').trim());
+		assert.strictEqual(run(parent, 'status', '--porcelain=v1').trimEnd(), '');
+	});
+
+	test('leaves the submodule unstaged in the superproject when it was not staged', async () => {
+		const { parent, sub } = createSuperproject();
+		const recorded = run(parent, 'rev-parse', 'HEAD:sub').trim();
+
+		const [result] = await commitRepos([{ path: sub, parent }], { summary: 'chore: sub only' });
+		assert.deepStrictEqual([result.error, result.pointerUpdated, result.pointerError], [undefined, undefined, undefined]);
+		assert.strictEqual(run(parent, 'rev-parse', ':sub').trim(), recorded);
+		assert.strictEqual(run(parent, 'status', '--porcelain=v1').trimEnd(), ' M sub');
+	});
+
+	test('keeps a staged removal of the submodule in the superproject', async () => {
+		const { parent, sub } = createSuperproject();
+		run(parent, 'rm', '--cached', '-q', 'sub');
+
+		const [result] = await commitRepos([{ path: sub, parent }], { summary: 'chore: sub only' });
+		assert.deepStrictEqual([result.error, result.pointerUpdated, result.pointerError], [undefined, undefined, undefined]);
+		assert.strictEqual(run(parent, 'ls-files', '--stage', '--', 'sub'), '');
+	});
+
+	test('reports a superproject that cannot stage the new commit of its submodule', async () => {
+		const { parent, sub } = createSuperproject();
+		commitAll(sub, 'sub: earlier');
+		run(parent, 'add', 'sub');
+		write(join(sub, 'a.txt'), 'one\nsub\nlater\n');
+		run(sub, 'add', 'a.txt');
+		// Another Git process holds the index of the superproject.
+		write(join(parent, '.git', 'index.lock'), '');
+
+		const [result] = await commitRepos([{ path: sub, parent }], { summary: 'chore: sub only' });
+		assert.deepStrictEqual([result.error, result.pointerUpdated], [undefined, undefined]);
+		assert.match(result.pointerError ?? '', /index\.lock/);
+	});
+});
+
+suite('core: commit message generation', function () {
+	this.timeout(60_000);
+	let base: string;
+
+	setup(() => {
+		base = realpathSync(mkdtempSync(join(tmpdir(), 'flat-review-message-')));
+	});
+
+	teardown(() => {
+		rmSync(base, { recursive: true, force: true });
+	});
+
+	const createRepo = (name: string): string => {
+		const repo = join(base, name);
+		mkdirSync(repo);
+		run(repo, 'init', '-q', '-b', 'main');
+		write(join(repo, 'a.txt'), 'one\n');
+		commitAll(repo, 'first');
+		return repo;
+	};
+
+	/** A stand-in for `opencode` that saves its arguments and input next to itself and prints the given lines. */
+	const fakeOpencode = (output: string, exitCode = 0, stderr = ''): string => {
+		const script = join(base, 'opencode');
+		write(join(base, 'output.jsonl'), output);
+		write(script, `#!/bin/sh\ndir=$(dirname "$0")\nprintf '%s\\n' "$@" > "$dir/args"\ncat > "$dir/stdin"\ncat "$dir/output.jsonl"\nprintf '%s' '${stderr}' >&2\nexit ${exitCode}\n`);
+		chmodSync(script, 0o755);
+		return script;
+	};
+
+	const textEvent = (text: string) => JSON.stringify({ type: 'text', part: { type: 'text', text } });
+
+	test('stagedDiff gives the statistics of every repository first and cuts the patches at the limit', async () => {
+		const first = createRepo('first');
+		const second = createRepo('second');
+		write(join(first, 'a.txt'), 'one\nstaged\n');
+		run(first, 'add', 'a.txt');
+		write(join(first, 'a.txt'), 'one\nstaged\nunstaged\n');
+		write(join(second, 'b.txt'), `${'line\n'.repeat(500)}`);
+		run(second, 'add', 'b.txt');
+
+		const diff = await stagedDiff([{ name: 'first', path: first }, { name: 'second', path: second }]);
+		assert.match(diff, /^Repository first:\n a\.txt \| 1 \+/);
+		assert.match(diff, /Repository second:\n b\.txt \| 500 \+/);
+		assert.match(diff, /\+staged/);
+		assert.doesNotMatch(diff, /unstaged/);
+
+		const cut = await stagedDiff([{ name: 'first', path: first }, { name: 'second', path: second }], 400);
+		assert.match(cut, /b\.txt \| 500/);
+		assert.match(cut, /The diff is cut here/);
+		assert.ok(cut.length < 600, String(cut.length));
+	});
+
+	test('stagedDiff shows a staged submodule commit whatever the Git settings of the repository say', async () => {
+		const upstream = createRepo('upstream');
+		const parent = createRepo('parent');
+		run(parent, 'submodule', 'add', '-q', upstream, 'sub');
+		commitAll(parent, 'add sub');
+		write(join(parent, 'sub', 'a.txt'), 'one\nnew\n');
+		commitAll(join(parent, 'sub'), 'sub: new');
+		run(parent, 'add', 'sub');
+		run(parent, 'config', 'diff.ignoreSubmodules', 'all');
+		run(parent, 'config', 'diff.submodule', 'diff');
+
+		const diff = await stagedDiff([{ name: 'parent', path: parent }]);
+		assert.match(diff, /sub \| 2 \+-/);
+		assert.match(diff, /\+Subproject commit [0-9a-f]+/);
+		assert.doesNotMatch(diff, /\+new/);
+	});
+
+	test('buildPrompt puts the instructions, the answer format and the diff in order', () => {
+		const prompt = buildPrompt('  Use Conventional Commits.\n', 'DIFF');
+		assert.ok(prompt.startsWith('Use Conventional Commits.\n\nReply with only one JSON object'), prompt);
+		assert.ok(prompt.endsWith('<diff>\nDIFF\n</diff>\n'), prompt);
+	});
+
+	test('readRunOutput takes the last text of the run and the error OpenCode reported', () => {
+		const output = [JSON.stringify({ type: 'step_start' }), textEvent('first'), 'not json', textEvent('final'), ''].join('\n');
+		assert.deepStrictEqual(readRunOutput(output), { answer: 'final' });
+		assert.deepStrictEqual(readRunOutput(JSON.stringify({ type: 'error', error: { message: 'Model unavailable: x/y' } })), { error: 'Model unavailable: x/y' });
+		assert.deepStrictEqual(readRunOutput(JSON.stringify({ type: 'step_finish' })), {});
+	});
+
+	test('parseMessage reads the JSON object, also in a code block, falls back to plain text, and keeps the summary on one line', () => {
+		assert.deepStrictEqual(parseMessage('{"summary": " feat: a ", "description": " why "}'), { summary: 'feat: a', description: 'why' });
+		assert.deepStrictEqual(parseMessage('```json\n{"summary": "fix: b"}\n```'), { summary: 'fix: b', description: '' });
+		assert.deepStrictEqual(parseMessage('```\nchore: c\n\nBody line.\n```'), { summary: 'chore: c', description: 'Body line.' });
+		assert.deepStrictEqual(parseMessage('{"summary": "fix: two\\n lines", "description": ""}'), { summary: 'fix: two lines', description: '' });
+		assert.throws(() => parseMessage('{"summary": null, "description": "why"}'), /unexpected shape/);
+		assert.throws(() => parseMessage('{"summary": "fix: c", "description": 3}'), /unexpected shape/);
+	});
+
+	test('prepareHome writes the message agent with every action denied', async () => {
+		await prepareHome(join(base, 'home'));
+		const config = JSON.parse(readFileSync(join(base, 'home', '.opencode', 'opencode.json'), 'utf8'));
+		assert.deepStrictEqual(config.agents[MESSAGE_AGENT].permissions, [{ action: '*', resource: '*', effect: 'deny' }]);
+	});
+
+	test('runOpencode sends the prompt on standard input with the agent and the model, and reads the answer', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const command = fakeOpencode(`${textEvent('{"summary":"feat: x","description":"why"}')}\n`);
+		const answer = await runOpencode('PROMPT', { command, model: 'provider/model#fast', home: base });
+		assert.strictEqual(answer, '{"summary":"feat: x","description":"why"}');
+		assert.strictEqual(readFileSync(join(base, 'stdin'), 'utf8'), 'PROMPT');
+		assert.deepStrictEqual(readFileSync(join(base, 'args'), 'utf8').trim().split('\n'), [
+			'run', '--archived', '--format', 'json', '--title', 'Flat Review commit message', '--agent', MESSAGE_AGENT, '--model', 'provider/model#fast',
+		]);
+	});
+
+	test('runOpencode reports an error event, a failed exit after a text, a failed start and a missing command', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const failing = fakeOpencode(`${JSON.stringify({ type: 'error', error: { message: 'Model unavailable: nope/nope' } })}\n`, 1);
+		await assert.rejects(runOpencode('x', { command: failing, home: base }), /Model unavailable: nope\/nope/);
+
+		// A text before a failure is an unfinished answer, not a message.
+		const interrupted = fakeOpencode(`${textEvent('{"summary":"half')}\n`, 1, 'connection lost');
+		await assert.rejects(runOpencode('x', { command: interrupted, home: base }), /connection lost/);
+
+		const started = fakeOpencode(`${JSON.stringify({ type: 'step_start' })}\n`, 2, 'config is broken');
+		await assert.rejects(runOpencode('x', { command: started, home: base }), /config is broken/);
+
+		const silent = fakeOpencode('', 3);
+		await assert.rejects(runOpencode('x', { command: silent, home: base }), /exited with 3/);
+
+		await assert.rejects(runOpencode('x', { command: join(base, 'missing-opencode'), home: base }), /OpenCode is not found/);
+	});
+
+	test('runOpencode stops at once on a cancel or a timeout, also when the process ignores the stop signal', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const stubborn = join(base, 'stubborn-opencode');
+		write(stubborn, `#!/bin/sh\ntrap '' TERM\necho $$ > "${join(base, 'pid')}"\nwhile true; do sleep 1; done\n`);
+		chmodSync(stubborn, 0o755);
+		const controller = new AbortController();
+		const running = runOpencode('x', { command: stubborn, home: base, signal: controller.signal });
+		await waitForFile(join(base, 'pid'));
+		const started = Date.now();
+		controller.abort();
+		await assert.rejects(running, /Cancelled/);
+		assert.ok(Date.now() - started < 1_000, 'the cancel does not wait for the process');
+		const pid = Number(readFileSync(join(base, 'pid'), 'utf8'));
+		await waitUntil(() => !isRunning(pid), 'the process is killed after the delay');
+
+		await assert.rejects(runOpencode('x', { command: stubborn, home: base, timeoutMs: 200 }), /did not answer/);
+	});
+
+	test('runOpencode does not start OpenCode for a request that is cancelled already', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const command = fakeOpencode(`${textEvent('{"summary":"feat: x"}')}\n`);
+		const controller = new AbortController();
+		controller.abort();
+		await assert.rejects(runOpencode('x', { command, home: base, signal: controller.signal }), /Cancelled/);
+		await assert.rejects(generateCommitMessage([], 'x', { command, home: base, signal: controller.signal }), /Cancelled/);
+		assert.ok(!existsSync(join(base, 'args')), 'OpenCode was started');
+	});
+
+	test('generateCommitMessage sends the staged diff from the agent folder and returns the parsed message', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const repo = createRepo('repo');
+		write(join(repo, 'a.txt'), 'one\ntwo\n');
+		run(repo, 'add', 'a.txt');
+		const command = fakeOpencode(`${textEvent('{"summary":"feat: add two","description":"Two is needed."}')}\n`);
+		const home = join(base, 'home');
+		const message = await generateCommitMessage([{ name: 'repo', path: repo }], 'INSTRUCTIONS', { command, home });
+		assert.deepStrictEqual(message, { summary: 'feat: add two', description: 'Two is needed.' });
+		const prompt = readFileSync(join(base, 'stdin'), 'utf8');
+		assert.ok(prompt.startsWith('INSTRUCTIONS'), prompt);
+		assert.match(prompt, /\+two/);
+		assert.ok(existsSync(join(home, '.opencode', 'opencode.json')));
+	});
+});
+
+/** Waits until a file exists, for a process that writes it when it starts. */
+async function waitForFile(path: string): Promise<void> {
+	await waitUntil(() => existsSync(path) && readFileSync(path, 'utf8').trim() !== '', `${path} appears`);
+}
+
+async function waitUntil(condition: () => boolean, message: string, timeoutMs = 10_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!condition()) {
+		if (Date.now() > deadline) {
+			assert.fail(`Timed out: ${message}`);
+		}
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
+
+const isRunning = (pid: number): boolean => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 suite('core: review comment hunks', function () {
 	this.timeout(60_000);
@@ -543,7 +907,7 @@ suite('core: review comment hunks', function () {
 			write(join(base, 'a.txt'), 'one\nstaged\nunstaged\n');
 			run(base, 'mv', 'old.txt', 'new.txt');
 			write(join(base, 'new file.txt'), 'x\ny\n');
-			const changes = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
+			const changes = (await collectChanges([{ name: 'repo', path: base }]))[0];
 			const lines = async (path: string, layer: Layer) => (await readLayerDiff(base, fileOf(changes, path), layer)).hunks.flat().map((line) => `${line.marker}${line.text}`);
 			assert.deepStrictEqual(await lines('a.txt', 'staged'), [' one', '-two', '+staged']);
 			assert.deepStrictEqual(await lines('a.txt', 'unstaged'), [' one', ' staged', '+unstaged']);
@@ -554,19 +918,19 @@ suite('core: review comment hunks', function () {
 			write(join(base, 'a*.txt'), 'star\n');
 			write(join(base, 'abc.txt'), 'abc\n');
 			run(base, 'add', 'a*.txt', 'abc.txt');
-			const starred = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
+			const starred = (await collectChanges([{ name: 'repo', path: base }]))[0];
 			assert.deepStrictEqual((await readLayerDiff(base, fileOf(starred, 'a*.txt'), 'staged')).hunks.flat().map((line) => line.text), ['star']);
 
 			// Git diffs the target path of a link, while an editor shows the linked file.
 			symlinkSync('a.txt', join(base, 'link.txt'));
-			const linked = (await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0];
+			const linked = (await collectChanges([{ name: 'repo', path: base }]))[0];
 			assert.deepStrictEqual((await readLayerDiff(base, fileOf(linked, 'link.txt'), 'unstaged')).hunks, []);
 
 			// A new version of a binary file has no hunks but another snapshot.
 			write(join(base, 'image.bin'), 'a\0one');
 			run(base, 'add', 'image.bin');
 			const snapshotOf = async () => {
-				const binary = fileOf((await collectChanges([{ name: 'repo', path: base }], { excludes: [] }))[0], 'image.bin');
+				const binary = fileOf((await collectChanges([{ name: 'repo', path: base }]))[0], 'image.bin');
 				return readLayerDiff(base, binary, 'staged');
 			};
 			const first = await snapshotOf();

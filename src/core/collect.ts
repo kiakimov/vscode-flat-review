@@ -1,6 +1,5 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { excludeMatcher } from './exclude';
 import { git } from './git';
 import { mapLimited, PARALLEL_LIMIT } from './limit';
 import { gitlinkPaths, parseRawNumstat, PathChange } from './patch';
@@ -17,9 +16,8 @@ const IGNORE_DIRTY_SUBMODULES = '--ignore-submodules=dirty';
 const DIFF_FLAGS = ['--no-color', '--no-ext-diff', '--no-textconv', IGNORE_DIRTY_SUBMODULES, '--raw', '--numstat', '-z'];
 const STATUS_LETTERS: Record<string, FileStatus> = { A: 'added', C: 'added', D: 'deleted', R: 'renamed' };
 
-/** Settings that decide which changes are collected. */
+/** How the changes are collected. */
 export interface CollectOptions {
-	excludes: string[];
 	/** Counts every untracked file again instead of reusing the counts of files that did not change. */
 	recount?: boolean;
 }
@@ -130,7 +128,7 @@ function groupByPath(entries: StatusEntry[]): StatusEntry[][] {
 
 /** Collects the staged, unstaged and untracked changes of one repository. */
 async function collectRepoChanges(repo: Repo, submodulePaths: string[], options: CollectOptions): Promise<RepoChanges> {
-	const changes: RepoChanges = { repo, branch: '?', ahead: 0, behind: 0, files: [], excludedCount: 0 };
+	const changes: RepoChanges = { repo, branch: '?', ahead: 0, behind: 0, files: [] };
 	try {
 		const [statusOutput, stagedOutput, unstagedOutput] = await Promise.all([
 			git(repo.path, 'status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all', IGNORE_DIRTY_SUBMODULES),
@@ -143,18 +141,7 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
 		const unstaged = new Map(parseRawNumstat(unstagedOutput).map((change) => [change.path, change]));
 		// A submodule that is not initialized is not in the repository list; its commit change still shows its mode.
 		const submodules = new Set([...submodulePaths, ...gitlinkPaths(stagedOutput), ...gitlinkPaths(unstagedOutput)]);
-		const isExcluded = excludeMatcher(options.excludes);
-		const included: StatusEntry[] = [];
-		const excluded = new Set<string>();
-		for (const entry of status.entries) {
-			if (isExcluded(entry.path)) {
-				excluded.add(entry.path);
-			} else {
-				included.push(entry);
-			}
-		}
-		changes.excludedCount = excluded.size;
-		const files = groupByPath(included).map((entries) => changedFile(entries, staged, unstaged, submodules));
+		const files = groupByPath(status.entries).map((entries) => changedFile(entries, staged, unstaged, submodules));
 		const previous = options.recount ? undefined : untrackedCounts.get(repo.path);
 		const counted = new Map<string, CountedFile>();
 		await mapLimited(files.filter((file) => file.untracked), PARALLEL_LIMIT, async (file) => {
@@ -178,7 +165,7 @@ async function collectRepoChanges(repo: Repo, submodulePaths: string[], options:
  * Collects the changes of the repositories, or of the `only` ones when given; a repository that fails reports its
  * error and does not stop the others. The whole list is still needed to know which paths are submodules.
  */
-export async function collectChanges(repos: Repo[], options: CollectOptions, only?: ReadonlySet<string>): Promise<RepoChanges[]> {
+export async function collectChanges(repos: Repo[], options: CollectOptions = {}, only?: ReadonlySet<string>): Promise<RepoChanges[]> {
 	// Git reports paths with `/` on every platform.
 	const submodulesOf = (repo: Repo): string[] => repos.filter((child) => child.parent === repo.path).map((child) => relative(repo.path, child.path).split(sep).join('/'));
 	const targets = only ? repos.filter((repo) => only.has(repo.path)) : repos;

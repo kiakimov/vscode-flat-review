@@ -1,7 +1,7 @@
 {
   "name": "flat-review",
   "displayName": "Flat Review",
-  "description": "Review uncommitted changes across every repository and submodule in a folder with native VS Code diffs and staging",
+  "description": "Review uncommitted changes across every repository and submodule in a folder with native VS Code diffs and staging, and commit them with one message",
   "version": "1.0.0",
   "publisher": "kiakimov",
   "license": "MIT",
@@ -26,6 +26,7 @@
     "diff",
     "review",
     "staging",
+    "commit",
     "submodule"
   ],
   "activationEvents": [
@@ -60,6 +61,13 @@
           "name": "Changes",
           "icon": "media/flat-review.svg",
           "contextualTitle": "Flat Review"
+        },
+        {
+          "type": "webview",
+          "id": "flatReview.commit",
+          "name": "Commit",
+          "contextualTitle": "Flat Review",
+          "when": "flatReview.commitVisible"
         }
       ]
     },
@@ -180,6 +188,29 @@
         "title": "​",
         "icon": "$(blank)",
         "enablement": "false"
+      },
+      {
+        "command": "flatReview.showCommit",
+        "title": "Commit Staged Changes",
+        "category": "Flat Review",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "flatReview.hideCommit",
+        "title": "Close Commit",
+        "category": "Flat Review",
+        "icon": "$(close)"
+      },
+      {
+        "command": "flatReview.toggleCommit",
+        "title": "Show or Hide Commit",
+        "category": "Flat Review",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "flatReview.commit",
+        "title": "Commit",
+        "category": "Flat Review"
       }
     ],
     "menus": {
@@ -198,6 +229,16 @@
           "command": "flatReview.refresh",
           "when": "view == flatReview.changes",
           "group": "navigation@1"
+        },
+        {
+          "command": "flatReview.toggleCommit",
+          "when": "view == flatReview.changes",
+          "group": "navigation@2"
+        },
+        {
+          "command": "flatReview.hideCommit",
+          "when": "view == flatReview.commit",
+          "group": "navigation@0"
         },
         {
           "command": "flatReview.openSettings",
@@ -380,6 +421,18 @@
         {
           "command": "flatReview.toolbarGap",
           "when": "false"
+        },
+        {
+          "command": "flatReview.hideCommit",
+          "when": "flatReview.commitVisible"
+        },
+        {
+          "command": "flatReview.commit",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.toggleCommit",
+          "when": "false"
         }
       ],
       "comments/commentThread/context": [
@@ -437,14 +490,6 @@
           },
           "markdownDescription": "Folder names that the repository search does not enter. `.git` and `node_modules` are never searched."
         },
-        "flatReview.excludes": {
-          "type": "array",
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "markdownDescription": "Changed paths to hide. Without `/` a pattern matches any file or folder name (`*.lock`, `generated`); with `/` it matches the path in the repository (`src/gen/*`)."
-        },
         "flatReview.autoRefresh": {
           "type": "boolean",
           "default": true,
@@ -475,6 +520,17 @@
             "The files of each repository in their folders. `#explorer.compactFolders#` joins folders that hold only one folder."
           ],
           "markdownDescription": "How the Changes view shows the files of a repository. The button in the view title switches the mode."
+        },
+        "flatReview.commitMessage.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "OpenCode model that **Generate** in the Commit section uses, as `provider/model` or `provider/model#variant`, the same form as `opencode run --model`. Empty uses the default model of OpenCode."
+        },
+        "flatReview.commitMessage.prompt": {
+          "type": "string",
+          "editPresentation": "multilineText",
+          "default": "Write a Git commit message for the staged changes below. The same message is used in every repository.\n\n- Summary: Conventional Commits, `type: what changed` (feat, fix, refactor, perf, docs, test, chore), imperative mood, lower case after the colon, no period, at most 72 characters.\n- Description: explain why the change is made and what it changes, in short plain sentences. Leave it empty for a small, obvious change.\n- Write in English.",
+          "markdownDescription": "Instructions for the OpenCode model that **Generate** in the Commit section uses. Flat Review adds the answer format and the staged diff of the included repositories after them."
         }
       }
     }

@@ -1,10 +1,11 @@
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { setGitBinary } from './core/git';
-import { discardUnstaged, stageFile, unstageFile } from './core/staging';
+import { conflictedPaths, discardUnstaged, stageFile, stageFiles, unstageFile, unstageFiles } from './core/staging';
 import { Layer, stageState } from './core/types';
-import { CHANGES_VIEW_ID, ChangesNode, ChangesTreeProvider, FileNode } from './extension/changesTree';
+import { CHANGES_VIEW_ID, ChangesNode, ChangesTreeProvider, checkboxFiles, FileNode, RepoNode } from './extension/changesTree';
 import { ReviewComment, ReviewComments } from './extension/comments';
+import { COMMIT_VIEW_ID, CommitPanel } from './extension/commitView';
 import { CONTENT_SCHEME, GitRevisionFileSystem } from './extension/content';
 import { ChangesModel, FileRef } from './extension/model';
 import { ReviewTab } from './extension/reviewTab';
@@ -45,6 +46,8 @@ export interface FlatReviewApi {
 	reviewTab: ReviewTab;
 	view: vscode.TreeView<ChangesNode>;
 	comments: ReviewComments;
+	/** What a click on the checkbox of a repository row does; a test cannot click a tree checkbox. */
+	stageRepo(node: RepoNode, checked: boolean): Promise<void>;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<FlatReviewApi> {
@@ -61,6 +64,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	const varro = new VarroSink();
 	const comments = new ReviewComments(model, varro, log);
 	context.subscriptions.push(varro, comments);
+	const commitPanel = new CommitPanel(model, context.workspaceState, log, join(context.globalStorageUri.fsPath, 'opencode'));
+	context.subscriptions.push(commitPanel, vscode.window.registerWebviewViewProvider(COMMIT_VIEW_ID, commitPanel));
 
 	context.subscriptions.push(model.onDidChange(({ repoPaths }) => {
 		content.refreshOpenDocuments(repoPaths);
@@ -99,6 +104,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 
 	const stage = (ref: FileRef) => runGitAction(ref.repo.repo.path, () => stageFile(ref.repo.repo.path, ref.file));
 	const unstage = (ref: FileRef) => runGitAction(ref.repo.repo.path, () => unstageFile(ref.repo.repo.path, ref.file));
+
+	/**
+	 * The repository checkbox stages or unstages every listed file of the repository but the conflicted ones. The index
+	 * is asked for conflicts too: staging or unstaging a path would drop a conflict that the list does not show yet.
+	 */
+	const stageRepo = async (node: RepoNode, checked: boolean): Promise<void> => {
+		const repoPath = node.changes.repo.path;
+		const changes = model.changes.find((candidate) => candidate.repo.path === repoPath);
+		if (!changes) {
+			await model.refresh({ repoPaths: model.repoPathsFor(repoPath) });
+			return;
+		}
+		const listed = checkboxFiles(changes);
+		await runGitAction(repoPath, async () => {
+			const conflicts = await conflictedPaths(repoPath);
+			const files = listed.filter((file) => !conflicts.has(file.path) && (checked ? stageState(file) !== 'staged' : file.staged !== undefined));
+			const skipped = changes.files.filter((file) => file.conflicted || conflicts.has(file.path)).length;
+			if (skipped > 0) {
+				const count = skipped === 1 ? '1 conflicted file' : `${skipped} conflicted files`;
+				void vscode.window.showWarningMessage(`Flat Review: ${count} in ${changes.repo.name} left as is. Stage each one after you resolve it.`);
+			}
+			await (checked ? stageFiles(repoPath, files) : unstageFiles(repoPath, files));
+		});
+	};
 
 	/** What a discard decision depends on; if it changes while the confirmation is open, the discard is cancelled. */
 	const discardKey = (file: FileRef['file']): string => JSON.stringify([file.untracked, file.conflicted, file.submodule, file.staged?.status, file.unstaged?.status]);
@@ -177,11 +206,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.viewAsTree', () => saveSetting(VIEW_MODE, 'tree' satisfies ViewMode));
 	register('flatReview.viewAsList', () => saveSetting(VIEW_MODE, 'list' satisfies ViewMode));
 	register('flatReview.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`));
+	register('flatReview.showCommit', () => commitPanel.show());
+	register('flatReview.hideCommit', () => commitPanel.hide());
+	register('flatReview.toggleCommit', () => commitPanel.toggle());
+	// Without a request, as from a key binding, the command opens the Commit section to write the message.
+	register('flatReview.commit', async (request?: unknown) => {
+		if (!request) {
+			return commitPanel.show();
+		}
+		try {
+			return await commitPanel.commit(request);
+		} catch (error) {
+			void vscode.window.showErrorMessage(`Flat Review: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
+	});
 
 	context.subscriptions.push(view.onDidChangeCheckboxState(async (event) => {
 		for (const [node, state] of event.items) {
+			const checked = state === vscode.TreeItemCheckboxState.Checked;
 			if (node instanceof FileNode) {
-				await (state === vscode.TreeItemCheckboxState.Checked ? stage(node.ref) : unstage(node.ref));
+				await (checked ? stage(node.ref) : unstage(node.ref));
+			} else if (node instanceof RepoNode) {
+				await stageRepo(node, checked);
 			}
 		}
 	}));
@@ -266,7 +313,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 			// settings that decide what is listed read the repositories again.
 			const caughtUp = autoRefresh && !autoRefreshWasOn;
 			autoRefreshWasOn = autoRefresh;
-			if (caughtUp || ['scanDepth', 'scanExcludes', 'excludes'].some((key) => event.affectsConfiguration(`${SECTION}.${key}`))) {
+			if (caughtUp || ['scanDepth', 'scanExcludes'].some((key) => event.affectsConfiguration(`${SECTION}.${key}`))) {
 				void model.refresh(true);
 			}
 		}),
@@ -290,6 +337,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	}
 
 	void model.refresh(true);
-	return { model, tree, reviewTab, view, comments };
+	return { model, tree, reviewTab, view, comments, stageRepo };
 }
 

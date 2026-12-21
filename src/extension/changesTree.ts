@@ -101,6 +101,29 @@ function stagingCheckbox(file: ChangedFile): { state: vscode.TreeItemCheckboxSta
 	};
 }
 
+/**
+ * Files the repository checkbox stages and unstages. A conflicted file is left out: staging it would mark its conflict
+ * as resolved without a look at it.
+ */
+export function checkboxFiles(changes: RepoChanges): ChangedFile[] {
+	return changes.files.filter((file) => !file.conflicted);
+}
+
+/** Checked when every listed file is staged; a tree checkbox has no third state, so the hint gives the count. */
+function repoCheckbox(changes: RepoChanges): { state: vscode.TreeItemCheckboxState; tooltip: string } | undefined {
+	const files = checkboxFiles(changes);
+	if (changes.error || files.length === 0) {
+		return undefined;
+	}
+	const staged = files.filter((file) => stageState(file) === 'staged').length;
+	const skipped = files.length < changes.files.length ? '; conflicted files are skipped' : '';
+	if (staged === files.length) {
+		return { state: vscode.TreeItemCheckboxState.Checked, tooltip: `All ${files.length} staged — click to unstage all${skipped}` };
+	}
+	const tooltip = staged === 0 ? `Nothing staged — click to stage all ${files.length}` : `${staged} of ${files.length} staged — click to stage the rest`;
+	return { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: `${tooltip}${skipped}` };
+}
+
 function fileTooltip(file: ChangedFile): vscode.MarkdownString {
 	const lines = [`**${file.path}**`];
 	if (file.conflicted) {
@@ -128,9 +151,6 @@ function repoDescription(changes: RepoChanges): string {
 
 function repoTooltip(changes: RepoChanges): vscode.MarkdownString {
 	const lines = [`**${changes.repo.name}**`, changes.repo.path, `Branch: ${changes.branch}${changes.upstream ? ` → ${changes.upstream}` : ''}`];
-	if (changes.excludedCount > 0) {
-		lines.push(`Hidden by exclude patterns: ${changes.excludedCount}`);
-	}
 	if (changes.error) {
 		lines.push(`$(warning) ${changes.error}`);
 	}
@@ -205,6 +225,7 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 			item.description = repoDescription(node.changes);
 			item.tooltip = repoTooltip(node.changes);
 			item.iconPath = new vscode.ThemeIcon(node.changes.error ? 'warning' : node.changes.repo.parent ? 'file-submodule' : 'repo');
+			item.checkboxState = repoCheckbox(node.changes);
 			item.contextValue = 'repo';
 			return item;
 		}

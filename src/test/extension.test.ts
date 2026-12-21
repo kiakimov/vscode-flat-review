@@ -25,7 +25,7 @@ suite('extension', function () {
 		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 	});
 
-	test('lists only the changed repositories, with excluded paths hidden', () => {
+	test('lists only the changed repositories, without the paths Git ignores', () => {
 		assert.deepStrictEqual(repoNames(api), ['superproject', 'libs/library']);
 		const files = filesOf(api, 'superproject').map((node) => node.ref?.file.path);
 		assert.ok(files.includes('partial.txt'));
