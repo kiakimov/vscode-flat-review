@@ -192,8 +192,10 @@ export class ReviewComments implements vscode.Disposable {
 			return;
 		}
 		// The thread is on the right side of the layer's diff, as a comment box at the top of the file would be: the URI the
-		// review tab shows, which in the blocks of a partially staged file carries the absolute path.
-		const modified = (opensAsBlocks(file) ? layerSides(ref.repo.repo.path, file, layer, true).modified : undefined) ?? diffSides(ref.repo.repo.path, file, layer).modified;
+		// review tab shows. A block of a partially staged file has absolute paths, and no right side when the file is
+		// deleted in that part; then the thread is on its left side, the one the block shows.
+		const blocks = opensAsBlocks(file) ? layerSides(ref.repo.repo.path, file, layer, true) : undefined;
+		const modified = blocks ? (blocks.modified ?? blocks.original!) : diffSides(ref.repo.repo.path, file, layer).modified;
 		const thread = this.controller.createCommentThread(modified, new vscode.Range(0, 0, 0, 0), []);
 		thread.range = undefined;
 		await this.add({ thread, text }, { ref, layer, side: fileSide(file[layer]!) });

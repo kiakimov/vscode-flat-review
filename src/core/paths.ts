@@ -25,3 +25,16 @@ export function toRepoPath(path: string, aliases: readonly PathAlias[]): string 
 	const alias = aliases.find((candidate) => isWithin(candidate.from, normalized));
 	return alias ? `${normalize(alias.to)}${normalized.slice(normalize(alias.from).length)}` : normalized;
 }
+
+/**
+ * Whether two URI paths name the same file. VS Code writes a Windows drive letter in lower case when it stores a URI,
+ * for example of a restored tab, while `Uri.file` keeps the case it was given: `/C:/repo` and `/c:/repo` are one path.
+ */
+export function sameUriPath(a: string, b: string): boolean {
+	return driveCase(a) === driveCase(b);
+}
+
+/** A URI path with its drive letter, if it has one, in lower case. */
+export function driveCase(path: string): string {
+	return path.replace(/^\/([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}:`);
+}

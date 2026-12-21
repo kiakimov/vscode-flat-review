@@ -1,6 +1,7 @@
 import { join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { runGitBytes } from '../core/git';
+import { driveCase, sameUriPath } from '../core/paths';
 import { ChangedFile, Layer, stageState } from '../core/types';
 import { readSettings } from './settings';
 
@@ -204,10 +205,11 @@ export class GitRevisionFileSystem implements vscode.FileSystemProvider, vscode.
 
 /** Whether the URI names the revision file, a folder of its path, or nothing. */
 function kindOf(uri: vscode.Uri, query: ContentQuery): 'file' | 'folder' {
-	if (uri.path === query.shown) {
+	if (sameUriPath(uri.path, query.shown)) {
 		return 'file';
 	}
-	if (query.shown.startsWith(uri.path.endsWith('/') ? uri.path : `${uri.path}/`)) {
+	const folder = driveCase(uri.path);
+	if (driveCase(query.shown).startsWith(folder.endsWith('/') ? folder : `${folder}/`)) {
 		return 'folder';
 	}
 	throw vscode.FileSystemError.FileNotFound(uri);

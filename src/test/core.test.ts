@@ -7,7 +7,7 @@ import { excludeMatcher } from '../core/exclude';
 import { buildFileTree, FolderEntry, shortenFolder } from '../core/fileTree';
 import { addedFileHunks, excerpt, hunkSpans, parseHunks, readLayerDiff } from '../core/hunks';
 import { gitlinkPaths, parseRawNumstat } from '../core/patch';
-import { isWithin, toRepoPath } from '../core/paths';
+import { isWithin, sameUriPath, toRepoPath } from '../core/paths';
 import { findScanRoot, listRepos, listWorkspaceRepos } from '../core/repos';
 import { discardUnstaged, stageFile, StagingError, unstageFile } from '../core/staging';
 import { parseBranchLine, parseStatus } from '../core/status';
@@ -84,6 +84,15 @@ suite('core: parsing', () => {
 		assert.ok(!isExcluded('src/contest.py'));
 		assert.ok(!excludeMatcher(['module/tests/*'])('other/module/tests/a.py'));
 		assert.ok(!excludeMatcher([])('anything'));
+	});
+});
+
+suite('core: URI paths', () => {
+	test('a drive letter in either case names the same path, nothing else does', () => {
+		assert.ok(sameUriPath('/C:/repo/src/a.ts', '/c:/repo/src/a.ts'));
+		assert.ok(sameUriPath('/Users/me/a.ts', '/Users/me/a.ts'));
+		assert.ok(!sameUriPath('/C:/Repo/a.ts', '/c:/repo/a.ts'), 'only the drive letter');
+		assert.ok(!sameUriPath('/c:/repo/a.ts', '/c:/repo/b.ts'));
 	});
 });
 

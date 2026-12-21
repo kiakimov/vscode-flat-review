@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import type { ReviewComment } from '../extension/comments';
-import { diffSides } from '../extension/content';
+import { diffSides, layerSides } from '../extension/content';
 import type { AddReviewCommentsResult, ReviewCommentInput, ReviewCommentsChange, ReviewCommentSink } from '../extension/varro';
 import { run, write } from './gitFixture';
 import { activateExtension, fileNode, waitFor } from './helpers';
@@ -326,6 +326,25 @@ suite('review comments', function () {
 		}
 	});
 
+
+	test('Comment on File on the part of a partially staged file that deletes it is on the side its block shows', async () => {
+		const name = 'staged-then-deleted.txt';
+		write(join(superproject, name), 'one\n');
+		run(superproject, 'add', name);
+		rmSync(join(superproject, name));
+		try {
+			await api.model.refresh();
+			api.comments.ask = { layer: async () => 'unstaged', text: async () => 'Why deleted?' };
+			await vscode.commands.executeCommand('flatReview.commentOnFile', fileNode(api, 'superproject', name));
+			const made = api.comments.all().find((candidate) => candidate.input.comment === 'Why deleted?');
+			// The unstaged block of a deleted file has no right side: the thread is on its left one.
+			const { original } = layerSides(superproject, fileRef(name).file, 'unstaged', true);
+			assert.strictEqual(made?.thread.uri.toString(), original?.toString());
+		} finally {
+			run(superproject, 'rm', '-q', '--cached', '-f', name);
+			await api.model.refresh();
+		}
+	});
 
 	test('Comment on File asks for the text and the part, and needs no editor', async () => {
 		api.comments.ask = { layer: async () => 'staged', text: async () => 'File comment' };
