@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { DiffSide, excerpt, hunkSpans, LayerDiff, readLayerDiff } from '../core/hunks';
 import { Layer, LayerChange } from '../core/types';
-import { CONTENT_SCHEME, contentQuery, diffSides } from './content';
+import { CONTENT_SCHEME, contentQuery, diffSides, layerSides, opensAsBlocks } from './content';
 import { ChangesModel, FileRef } from './model';
 import { ReviewCommentInput, ReviewCommentSink } from './varro';
 
@@ -191,8 +191,9 @@ export class ReviewComments implements vscode.Disposable {
 		if (!layer || !text?.trim()) {
 			return;
 		}
-		// The thread is on the right side of the layer's diff, as a comment box at the top of the file would be.
-		const { modified } = diffSides(ref.repo.repo.path, file, layer);
+		// The thread is on the right side of the layer's diff, as a comment box at the top of the file would be: the URI the
+		// review tab shows, which in the blocks of a partially staged file carries the absolute path.
+		const modified = (opensAsBlocks(file) ? layerSides(ref.repo.repo.path, file, layer, true).modified : undefined) ?? diffSides(ref.repo.repo.path, file, layer).modified;
 		const thread = this.controller.createCommentThread(modified, new vscode.Range(0, 0, 0, 0), []);
 		thread.range = undefined;
 		await this.add({ thread, text }, { ref, layer, side: fileSide(file[layer]!) });

@@ -178,7 +178,8 @@ export class ReviewTab implements vscode.Disposable {
 	/** Opens both layers as blocks of a multi-file diff editor and returns its tab, found by its title. */
 	private async openBlocks({ repo, file }: FileRef, layers: Layer[]): Promise<{ tab: vscode.Tab; sides: undefined } | undefined> {
 		const resources = layers.map((layer) => {
-			const { original, modified } = layerSides(repo.repo.path, file, layer);
+			// Absolute paths: with the working file's path on both sides, a block is not shown as a renamed file.
+			const { original, modified } = layerSides(repo.repo.path, file, layer, true);
 			return [vscode.Uri.file(join(repo.repo.path, file.path)), original, modified];
 		});
 		const title = basename(file.path);

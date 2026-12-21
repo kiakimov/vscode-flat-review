@@ -1,7 +1,8 @@
 import { join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { runGitBytes } from '../core/git';
-import { ChangedFile, Layer } from '../core/types';
+import { ChangedFile, Layer, stageState } from '../core/types';
+import { readSettings } from './settings';
 
 export const CONTENT_SCHEME = 'flat-review';
 
@@ -24,9 +25,12 @@ export interface ContentQuery {
 /**
  * A read-only URI with the file at a revision. Its path is the file's path relative to the workspace, as VS Code shows
  * the working file: breadcrumbs, labels and the language follow it. Git reads the repository and path in the query.
+ * `absolute`: the working file's own path instead, for the multi-file diff editor. It marks a file as renamed when its
+ * two sides have different paths, and a block of a partially staged file compares a revision with the working file.
  */
-export function contentUri(repoPath: string, revision: Revision, path: string, layer: Layer): vscode.Uri {
-	const query: ContentQuery = { repo: repoPath, revision, path, layer, shown: displayPath(repoPath, path) };
+export function contentUri(repoPath: string, revision: Revision, path: string, layer: Layer, absolute = false): vscode.Uri {
+	const shown = absolute ? vscode.Uri.file(join(repoPath, path)).path : displayPath(repoPath, path);
+	const query: ContentQuery = { repo: repoPath, revision, path, layer, shown };
 	return vscode.Uri.from({ scheme: CONTENT_SCHEME, path: query.shown, query: JSON.stringify(query) });
 }
 
@@ -260,20 +264,31 @@ export function diffSides(repoPath: string, file: ChangedFile, layer: Layer): { 
 	return { original: original ?? empty, modified: modified ?? empty };
 }
 
-/** The sides of a layer; a missing side marks an added or deleted file, as the multi-file diff editor expects. */
-export function layerSides(repoPath: string, file: ChangedFile, layer: Layer): DiffSides {
+/**
+ * Whether a file opens as blocks of the multi-file diff editor: a partially staged file with both parts shown together.
+ * Its revision sides then carry absolute paths (see `contentUri`).
+ */
+export function opensAsBlocks(file: ChangedFile): boolean {
+	return stageState(file) === 'partial' && readSettings().partiallyStagedView !== 'single';
+}
+
+/**
+ * The sides of a layer; a missing side marks an added or deleted file, as the multi-file diff editor expects. `absolute`:
+ * for the multi-file diff editor, revision sides with the working file's path (see `contentUri`).
+ */
+export function layerSides(repoPath: string, file: ChangedFile, layer: Layer, absolute = false): DiffSides {
 	const change = layer === 'staged' ? file.staged : file.unstaged;
 	if (!change) {
 		throw new Error(`${file.path} has no ${layer} change`);
 	}
 	if (layer === 'staged') {
 		return {
-			original: change.status === 'added' ? undefined : contentUri(repoPath, 'HEAD', change.oldPath ?? file.path, layer),
-			modified: change.status === 'deleted' ? undefined : contentUri(repoPath, 'index', file.path, layer),
+			original: change.status === 'added' ? undefined : contentUri(repoPath, 'HEAD', change.oldPath ?? file.path, layer, absolute),
+			modified: change.status === 'deleted' ? undefined : contentUri(repoPath, 'index', file.path, layer, absolute),
 		};
 	}
 	return {
-		original: file.untracked || change.status === 'added' ? undefined : contentUri(repoPath, 'index', file.path, layer),
+		original: file.untracked || change.status === 'added' ? undefined : contentUri(repoPath, 'index', file.path, layer, absolute),
 		modified: change.status === 'deleted' ? undefined : vscode.Uri.file(join(repoPath, file.path)),
 	};
 }

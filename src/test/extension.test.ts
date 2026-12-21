@@ -316,6 +316,13 @@ suite('extension', function () {
 		await assert.rejects(Promise.resolve(vscode.workspace.fs.stat(uri.with({ query: JSON.stringify(query) }))), /EntryNotFound/);
 	});
 
+	test('in the blocks of a partially staged file, a revision file has the working file path, so it is not shown as renamed', async () => {
+		const uri = contentUri(superproject, 'index', 'tests/test_app.txt', 'unstaged', true);
+		// The multi-file diff editor marks a file as renamed when its two sides have different paths.
+		assert.strictEqual(uri.path, vscode.Uri.file(join(superproject, 'tests/test_app.txt')).path);
+		assert.strictEqual((await vscode.workspace.fs.stat(uri)).type, vscode.FileType.File);
+	});
+
 	test('serves the bytes of a revision as they are, so VS Code decodes them as it does the working file', async () => {
 		const bytes = Uint8Array.from([0xc0, 0xe1, 0x00, 0x0a]);
 		writeFileSync(join(superproject, 'encoded.bin'), bytes);

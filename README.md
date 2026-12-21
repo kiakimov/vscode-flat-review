@@ -16,6 +16,8 @@ status and line counts first and then its folder; a folder path longer than thre
 for example `src/…/billing/service`. The tooltip shows the whole path.
 
 The HEAD and index sides of a diff are read-only and have breadcrumbs with the file's path in the workspace.
+In the two blocks of a partially staged file they carry the file's full path instead, so VS Code shows each block as a
+change to the file rather than as a renamed file.
 VS Code decodes them as it decodes the working file, so `files.encoding` applies to both sides, and a binary file
 shows as binary.
 
