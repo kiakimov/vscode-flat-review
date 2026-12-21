@@ -9,6 +9,12 @@ For a partially staged file, the editor's `...` menu switches between both parts
 In the second view the file opens in the regular diff editor, and the same menu shows the staged or the unstaged part.
 The choice is saved as the `flatReview.partiallyStagedView` setting (`blocks` or `single`, default `blocks`).
 
+The button in the view title shows the files of each repository as a list or as a tree of folders. The choice is
+saved as the `flatReview.viewMode` setting (`list` or `tree`, default `list`). In the tree, folders that hold only one
+folder are joined into one row when `explorer.compactFolders` is on, as in the Explorer. In the list, a file shows its
+status and line counts first and then its folder; a folder path longer than three folders is shortened in the middle,
+for example `src/…/billing/service`. The tooltip shows the whole path.
+
 The HEAD and index sides of a diff are read-only and have breadcrumbs with the file's path in the workspace.
 VS Code decodes them as it decodes the working file, so `files.encoding` applies to both sides, and a binary file
 shows as binary.
@@ -77,6 +83,8 @@ Flat Review does not change them for you.
   Open such a repository as its own workspace folder to review it.
 - The chat draft keeps the line numbers and the quoted lines of a review comment as they were when it was added.
   Edits of the file after that do not change them. The hunks of a file with unsaved edits come from the saved file.
+- A row of a VS Code tree view has one line, so the list cannot show a file's folder under its name.
+  The list shows the shortened folder after the line counts, and the tooltip shows the whole path.
 - Line counts of untracked files are computed without Git, so `.gitattributes` settings such as `binary` or `-diff`
   do not apply to them. A file with a NUL byte in its first 8000 bytes counts as binary, as in Git.
 

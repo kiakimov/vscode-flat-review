@@ -1,7 +1,9 @@
 import { basename, dirname, join } from 'node:path';
 import * as vscode from 'vscode';
+import { buildFileTree, FolderEntry, shortenFolder } from '../core/fileTree';
 import { additionsOf, ChangedFile, deletionsOf, LayerChange, RepoChanges, stageState } from '../core/types';
 import { ChangesModel, FileRef } from './model';
+import { compactFolders, readSettings, SECTION, VIEW_MODE, ViewMode } from './settings';
 
 export const CHANGES_VIEW_ID = 'flatReview.changes';
 
@@ -15,7 +17,18 @@ export class FileNode {
 	constructor(readonly ref: FileRef) {}
 }
 
-export type ChangesNode = RepoNode | FileNode;
+/** A folder row of the Changes view in the tree mode. */
+export class FolderNode {
+	constructor(
+		readonly repo: RepoChanges,
+		readonly folder: FolderEntry,
+	) {}
+}
+
+export type ChangesNode = RepoNode | FolderNode | FileNode;
+
+/** The context key that picks the view mode button in the view title. */
+const VIEW_MODE_CONTEXT = 'flatReview.viewMode';
 
 const STATUS_LETTERS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' } as const;
 
@@ -54,9 +67,11 @@ function counts(change: LayerChange): string {
 	return change.binary ? 'binary' : `+${change.additions} −${change.deletions}`;
 }
 
-function fileDescription(file: ChangedFile): string {
-	const folder = dirname(file.path);
-	const location = folder === '.' ? '' : `${folder}  `;
+/**
+ * The status and line counts come first, so a narrow view cuts off the folder instead of them. The tree mode shows
+ * the folder as rows, and the list mode shows it shortened; the tooltip has the whole path.
+ */
+function fileDescription(file: ChangedFile, mode: ViewMode): string {
 	const parts = [statusLetter(file)];
 	if (file.staged && file.unstaged) {
 		parts.push(`staged ${counts(file.staged)}`, `unstaged ${counts(file.unstaged)}`);
@@ -64,7 +79,11 @@ function fileDescription(file: ChangedFile): string {
 		const change = file.staged ?? file.unstaged;
 		parts.push(change ? counts(change) : '');
 	}
-	return `${location}${parts.filter(Boolean).join(' · ')}`;
+	const folder = dirname(file.path);
+	if (mode === 'list' && folder !== '.') {
+		parts.push(shortenFolder(folder));
+	}
+	return parts.filter(Boolean).join(' · ');
 }
 
 const CHECKBOX_TOOLTIPS = {
@@ -118,14 +137,35 @@ function repoTooltip(changes: RepoChanges): vscode.MarkdownString {
 	return new vscode.MarkdownString(lines.join('\n\n'), true);
 }
 
-/** Lists the changed repositories and, under each, its changed files with their staging checkbox. */
+/**
+ * Lists the changed repositories and, under each, its changed files with their staging checkbox: in one list, or in
+ * their folders in the tree mode.
+ */
 export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>, vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<void>();
 	readonly onDidChangeTreeData = this.changed.event;
-	private readonly subscription: vscode.Disposable;
+	private readonly subscriptions: vscode.Disposable[];
+	private mode = readSettings().viewMode;
+	private compact = compactFolders();
 
 	constructor(private readonly model: ChangesModel) {
-		this.subscription = model.onDidChange(() => this.changed.fire());
+		void this.updateContext();
+		this.subscriptions = [
+			model.onDidChange(() => this.changed.fire()),
+			// Only the layout changes, so the rows are built again without reading the repositories.
+			vscode.workspace.onDidChangeConfiguration((event) => {
+				if (event.affectsConfiguration(`${SECTION}.${VIEW_MODE}`) || event.affectsConfiguration('explorer.compactFolders')) {
+					this.mode = readSettings().viewMode;
+					this.compact = compactFolders();
+					void this.updateContext();
+					this.changed.fire();
+				}
+			}),
+		];
+	}
+
+	private updateContext(): Thenable<unknown> {
+		return vscode.commands.executeCommand('setContext', VIEW_MODE_CONTEXT, this.mode);
 	}
 
 	getChildren(node?: ChangesNode): ChangesNode[] {
@@ -133,12 +173,32 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 			return this.model.changes.map((changes) => new RepoNode(changes));
 		}
 		if (node instanceof RepoNode) {
-			return node.changes.files.map((file) => new FileNode({ repo: node.changes, file }));
+			if (this.mode === 'list') {
+				return node.changes.files.map((file) => new FileNode({ repo: node.changes, file }));
+			}
+			return this.folderChildren(node.changes, buildFileTree(node.changes.files, this.compact));
+		}
+		if (node instanceof FolderNode) {
+			return this.folderChildren(node.repo, node.folder);
 		}
 		return [];
 	}
 
+	/** Folders first, then files, as the Explorer lists them. */
+	private folderChildren(repo: RepoChanges, folder: FolderEntry): ChangesNode[] {
+		return [...folder.folders.map((child) => new FolderNode(repo, child)), ...folder.files.map((file) => new FileNode({ repo, file }))];
+	}
+
 	getTreeItem(node: ChangesNode): vscode.TreeItem {
+		if (node instanceof FolderNode) {
+			const item = new vscode.TreeItem(node.folder.name, vscode.TreeItemCollapsibleState.Expanded);
+			item.id = `folder:${JSON.stringify([node.repo.repo.path, node.folder.path])}`;
+			item.resourceUri = vscode.Uri.file(join(node.repo.repo.path, node.folder.path));
+			item.iconPath = vscode.ThemeIcon.Folder;
+			item.tooltip = node.folder.path;
+			item.contextValue = 'folder';
+			return item;
+		}
 		if (node instanceof RepoNode) {
 			const item = new vscode.TreeItem(node.changes.repo.name, vscode.TreeItemCollapsibleState.Expanded);
 			item.id = `repo:${node.changes.repo.path}`;
@@ -150,9 +210,10 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 		}
 		const { repo, file } = node.ref;
 		const item = new vscode.TreeItem(basename(file.path), vscode.TreeItemCollapsibleState.None);
-		item.id = `file:${repo.repo.path}:${file.path}`;
+		// Both paths may contain `:`, so they are joined in a form that keeps two different pairs apart.
+		item.id = `file:${JSON.stringify([repo.repo.path, file.path])}`;
 		item.resourceUri = vscode.Uri.file(join(repo.repo.path, file.path));
-		item.description = fileDescription(file);
+		item.description = fileDescription(file, this.mode);
 		item.tooltip = fileTooltip(file);
 		item.checkboxState = stagingCheckbox(file);
 		item.contextValue = `file.${fileState(file)}${file.untracked ? '.untracked' : ''}${hasWorkingFile(file) ? '.openable' : ''}`;
@@ -161,7 +222,7 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 	}
 
 	dispose(): void {
-		this.subscription.dispose();
+		this.subscriptions.forEach((subscription) => subscription.dispose());
 		this.changed.dispose();
 	}
 }

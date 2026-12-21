@@ -8,7 +8,7 @@ import { ReviewComment, ReviewComments } from './extension/comments';
 import { CONTENT_SCHEME, GitRevisionFileSystem } from './extension/content';
 import { ChangesModel, FileRef } from './extension/model';
 import { ReviewTab } from './extension/reviewTab';
-import { PARTIALLY_STAGED_VIEW, PartiallyStagedView, readSettings, SECTION } from './extension/settings';
+import { PARTIALLY_STAGED_VIEW, PartiallyStagedView, readSettings, SECTION, VIEW_MODE, ViewMode } from './extension/settings';
 import { VarroSink } from './extension/varro';
 
 const AUTO_REFRESH_DELAY_MS = 1_000;
@@ -154,14 +154,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.stageFile', withTarget(stage));
 	register('flatReview.unstageFile', withTarget(unstage));
 	register('flatReview.discardFile', withTarget(discard));
-	/**
-	 * Saves the view so it stays for the next partially staged files, and shows it at once. A value set for the
-	 * workspace wins over the user settings, so the view is saved where it is set already.
-	 */
-	const setPartiallyStagedView = async (view: PartiallyStagedView) => {
+	/** A value set for the workspace wins over the user settings, so a menu choice is saved where it is set already. */
+	const saveSetting = async (key: string, value: string) => {
 		const config = vscode.workspace.getConfiguration(SECTION);
-		const target = config.inspect(PARTIALLY_STAGED_VIEW)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-		await config.update(PARTIALLY_STAGED_VIEW, view, target);
+		const target = config.inspect(key)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+		await config.update(key, value, target);
+	};
+	/** Saves the view so it stays for the next partially staged files, and shows it at once. */
+	const setPartiallyStagedView = async (view: PartiallyStagedView) => {
+		await saveSetting(PARTIALLY_STAGED_VIEW, view);
 		await reviewTab.viewChanged();
 		await reviewTab.idle();
 	};
@@ -173,6 +174,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.showPartsTogether', withTarget(() => setPartiallyStagedView('blocks')));
 	register('flatReview.showStagedPart', withTarget(() => showPart('staged')));
 	register('flatReview.showUnstagedPart', withTarget(() => showPart('unstaged')));
+	register('flatReview.viewAsTree', () => saveSetting(VIEW_MODE, 'tree' satisfies ViewMode));
+	register('flatReview.viewAsList', () => saveSetting(VIEW_MODE, 'list' satisfies ViewMode));
 	register('flatReview.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`));
 
 	context.subscriptions.push(view.onDidChangeCheckboxState(async (event) => {

@@ -71,6 +71,18 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "flatReview.viewAsTree",
+        "title": "View as Tree",
+        "category": "Flat Review",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "flatReview.viewAsList",
+        "title": "View as List",
+        "category": "Flat Review",
+        "icon": "$(list-flat)"
+      },
+      {
         "command": "flatReview.openReview",
         "title": "Open Changes",
         "category": "Flat Review",
@@ -172,6 +184,16 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "flatReview.viewAsTree",
+          "when": "view == flatReview.changes && flatReview.viewMode != tree",
+          "group": "navigation@0"
+        },
+        {
+          "command": "flatReview.viewAsList",
+          "when": "view == flatReview.changes && flatReview.viewMode == tree",
+          "group": "navigation@0"
+        },
         {
           "command": "flatReview.refresh",
           "when": "view == flatReview.changes",
@@ -283,6 +305,14 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "flatReview.viewAsTree",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.viewAsList",
+          "when": "false"
+        },
         {
           "command": "flatReview.openReview",
           "when": "false"
@@ -432,6 +462,19 @@
             "One part at a time in a regular diff editor; the editor menu switches between the parts."
           ],
           "markdownDescription": "How a partially staged file opens. The editor menu of such a file switches the view."
+        },
+        "flatReview.viewMode": {
+          "type": "string",
+          "default": "list",
+          "enum": [
+            "list",
+            "tree"
+          ],
+          "markdownEnumDescriptions": [
+            "The files of each repository in one list, with their folder in the description.",
+            "The files of each repository in their folders. `#explorer.compactFolders#` joins folders that hold only one folder."
+          ],
+          "markdownDescription": "How the Changes view shows the files of a repository. The button in the view title switches the mode."
         }
       }
     }

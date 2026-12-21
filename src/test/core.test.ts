@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectChanges } from '../core/collect';
 import { excludeMatcher } from '../core/exclude';
+import { buildFileTree, FolderEntry, shortenFolder } from '../core/fileTree';
 import { addedFileHunks, excerpt, hunkSpans, parseHunks, readLayerDiff } from '../core/hunks';
 import { gitlinkPaths, parseRawNumstat } from '../core/patch';
 import { isWithin, toRepoPath } from '../core/paths';
@@ -83,6 +84,47 @@ suite('core: parsing', () => {
 		assert.ok(!isExcluded('src/contest.py'));
 		assert.ok(!excludeMatcher(['module/tests/*'])('other/module/tests/a.py'));
 		assert.ok(!excludeMatcher([])('anything'));
+	});
+});
+
+suite('core: file tree', () => {
+	const file = (path: string): ChangedFile => ({ path, unstaged: { status: 'modified', binary: false, additions: 1, deletions: 0 }, untracked: false, conflicted: false, submodule: false });
+	/** The tree as nested `[name, files, folders]`, so a test reads it in one line. */
+	type Shape = [string, string[], Shape[]];
+	const shape = (folder: FolderEntry): Shape => [folder.name, folder.files.map((entry) => entry.path), folder.folders.map(shape)];
+
+	test('buildFileTree puts files in their folders, folders and files sorted by name', () => {
+		const tree = buildFileTree([file('z.txt'), file('b/two.txt'), file('a.txt'), file('b/one.txt'), file('a/x.txt')], true);
+		assert.deepStrictEqual(shape(tree), ['', ['a.txt', 'z.txt'], [['a', ['a/x.txt'], []], ['b', ['b/one.txt', 'b/two.txt'], []]]]);
+	});
+
+	test('buildFileTree sorts numbers in names by value, as the Explorer does', () => {
+		const tree = buildFileTree([file('file10.ts'), file('file2.ts'), file('file02.ts'), file('v10/a.ts'), file('v9/a.ts')], true);
+		assert.deepStrictEqual(shape(tree), ['', ['file02.ts', 'file2.ts', 'file10.ts'], [['v9', ['v9/a.ts'], []], ['v10', ['v10/a.ts'], []]]]);
+	});
+
+	test('buildFileTree joins folders that hold only one folder, but not the repository root', () => {
+		const tree = buildFileTree([file('src/main/java/App.java'), file('src/main/java/util/Io.java'), file('src/test/AppTest.java')], true);
+		assert.deepStrictEqual(shape(tree), ['', [], [['src', [], [
+			['main/java', ['src/main/java/App.java'], [['util', ['src/main/java/util/Io.java'], []]]],
+			['test', ['src/test/AppTest.java'], []],
+		]]]]);
+		assert.strictEqual(tree.folders[0].folders[0].path, 'src/main/java');
+
+		const single = buildFileTree([file('a/b/c/d.txt')], true);
+		assert.deepStrictEqual(shape(single), ['', [], [['a/b/c', ['a/b/c/d.txt'], []]]]);
+	});
+
+	test('buildFileTree keeps every folder when compact folders are off, and lists a submodule as a file', () => {
+		const tree = buildFileTree([file('a/b/c.txt'), { ...file('libs/library'), submodule: true }], false);
+		assert.deepStrictEqual(shape(tree), ['', [], [['a', [], [['b', ['a/b/c.txt'], []]]], ['libs', ['libs/library'], []]]]);
+	});
+
+	test('shortenFolder keeps up to three folders and shortens longer paths in the middle', () => {
+		assert.strictEqual(shortenFolder('src'), 'src');
+		assert.strictEqual(shortenFolder('src/main/java'), 'src/main/java');
+		assert.strictEqual(shortenFolder('src/main/java/com'), 'src/…/java/com');
+		assert.strictEqual(shortenFolder('src/main/java/com/rollo/billing/service'), 'src/…/billing/service');
 	});
 });
 

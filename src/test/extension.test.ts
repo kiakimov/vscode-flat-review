@@ -1,11 +1,11 @@
 import * as assert from 'assert';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { FlatReviewApi } from '../extension';
 import { contentUri } from '../extension/content';
 import { run, write } from './gitFixture';
-import { activateExtension, activeTextDiff, filesOf, fileNode as nodeOf, openTabs, repoNames, waitFor } from './helpers';
+import { activateExtension, activeTextDiff, filesOf, fileNode as nodeOf, openTabs, repoNames, TestNode, waitFor, waitForQuiet } from './helpers';
 
 const superproject = process.env.FLAT_REVIEW_TEST_SUPERPROJECT!;
 
@@ -105,6 +105,77 @@ suite('extension', function () {
 		assert.deepStrictEqual(checkboxOf('new-name.txt'), { state: vscode.TreeItemCheckboxState.Checked, tooltip: 'Staged — click to unstage' });
 		assert.deepStrictEqual(checkboxOf('app.txt'), { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: 'Unstaged — click to stage' });
 		assert.deepStrictEqual(checkboxOf('partial.txt'), { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: 'Partially staged — click to stage the rest' });
+	});
+
+	type Row = TestNode & { folder?: { name: string } };
+	const rowsOf = (repoName: string) => filesOf(api, repoName) as Row[];
+	const folderNames = (rows: Row[]) => rows.filter((node) => node.folder).map((node) => node.folder?.name);
+	const resetViewMode = () => vscode.workspace.getConfiguration('flatReview').update('viewMode', undefined, vscode.ConfigurationTarget.Global);
+
+	test('shows the files in their folders in the tree mode, and their shortened folder after the counts in the list mode', async () => {
+		const rows = () => rowsOf('superproject');
+		const descriptionOf = (node: TestNode) => api.tree.getTreeItem(node as never).description;
+		assert.strictEqual(descriptionOf(fileNode('superproject', 'tests/test_app.txt')), 'M · +1 −1 · tests');
+		try {
+			await vscode.commands.executeCommand('flatReview.viewAsTree');
+			await waitFor(() => rows()[0]?.folder !== undefined, 'the tree mode');
+			assert.deepStrictEqual(folderNames(rows()), ['notes', 'tests']);
+			assert.deepStrictEqual(rows().slice(0, 2).map((node) => node.folder?.name), ['notes', 'tests']);
+			assert.ok(!rows().some((node) => node.ref?.file.path.includes('/')));
+
+			const inTests = api.tree.getChildren(rows()[1] as never) as TestNode[];
+			assert.deepStrictEqual(inTests.map((node) => node.ref?.file.path), ['tests/test_app.txt']);
+			assert.strictEqual(descriptionOf(inTests[0]), 'M · +1 −1');
+			assert.ok(api.tree.getTreeItem(inTests[0] as never).checkboxState);
+
+			await vscode.commands.executeCommand('flatReview.viewAsList');
+			await waitFor(() => rows().every((node) => node.ref), 'the list mode');
+			assert.strictEqual(vscode.workspace.getConfiguration('flatReview').get('viewMode'), 'list');
+		} finally {
+			await resetViewMode();
+		}
+	});
+
+	test('joins folders that hold only one folder as explorer.compactFolders says, without reading Git again', async () => {
+		const deep = join(superproject, 'deep');
+		const explorer = () => vscode.workspace.getConfiguration('explorer');
+		const rows = () => rowsOf('superproject');
+		write(join(deep, 'nested', 'file.txt'), 'deep\n');
+		await api.model.refresh();
+		try {
+			await vscode.commands.executeCommand('flatReview.viewAsTree');
+			await waitFor(() => folderNames(rows()).includes('deep/nested'), 'the joined folders');
+			await waitForQuiet(api);
+
+			let refreshes = 0;
+			let redraws = 0;
+			const subscriptions = [api.model.onDidChange(() => refreshes++), api.tree.onDidChangeTreeData(() => redraws++)];
+			try {
+				await explorer().update('compactFolders', false, vscode.ConfigurationTarget.Global);
+				await waitFor(() => folderNames(rows()).includes('deep'), 'the separate folders');
+				const deepRow = rows().find((node) => node.folder?.name === 'deep');
+				assert.deepStrictEqual(folderNames(api.tree.getChildren(deepRow as never) as Row[]), ['nested']);
+				assert.ok(redraws > 0);
+				assert.strictEqual(refreshes, 0);
+			} finally {
+				subscriptions.forEach((subscription) => subscription.dispose());
+			}
+		} finally {
+			await explorer().update('compactFolders', undefined, vscode.ConfigurationTarget.Global);
+			await resetViewMode();
+			rmSync(deep, { recursive: true, force: true });
+			await api.model.refresh();
+			// The Git extension sees the folder go and asks for a delayed refresh, which must not reach the next tests.
+			await waitForQuiet(api);
+		}
+	});
+
+	test('gives different ids to files whose repository and path differ only around a colon', () => {
+		const row = (repoPath: string, path: string) => ({
+			ref: { repo: { repo: { path: repoPath } }, file: { path, unstaged: { status: 'modified', binary: false, additions: 1, deletions: 0 }, untracked: false, conflicted: false, submodule: false } },
+		});
+		const idOf = (node: object) => api.tree.getTreeItem(node as never).id;
+		assert.notStrictEqual(idOf(row('/work/a', 'b:c')), idOf(row('/work/a:b', 'c')));
 	});
 
 	test('offers Open File in the tree only for files with a working copy', () => {

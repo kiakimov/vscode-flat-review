@@ -15,10 +15,20 @@ export interface Settings {
 	autoRefresh: boolean;
 	/** How a partially staged file opens: both parts as blocks of one editor, or one part at a time in a regular diff. */
 	partiallyStagedView: PartiallyStagedView;
+	/** Whether the Changes view lists the files of a repository or shows them in their folders. */
+	viewMode: ViewMode;
 }
 
 export type PartiallyStagedView = 'blocks' | 'single';
 export const PARTIALLY_STAGED_VIEW = 'partiallyStagedView';
+
+export type ViewMode = 'list' | 'tree';
+export const VIEW_MODE = 'viewMode';
+
+/** Whether the tree view joins folders that hold only one folder, as the Explorer does. */
+export function compactFolders(): boolean {
+	return vscode.workspace.getConfiguration('explorer').get<boolean>('compactFolders', true);
+}
 
 export function readSettings(): Settings {
 	const config = vscode.workspace.getConfiguration(SECTION);
@@ -28,5 +38,6 @@ export function readSettings(): Settings {
 		excludes: config.get<string[]>('excludes', []),
 		autoRefresh: config.get<boolean>('autoRefresh', true),
 		partiallyStagedView: config.get<PartiallyStagedView>(PARTIALLY_STAGED_VIEW, 'blocks') === 'single' ? 'single' : 'blocks',
+		viewMode: config.get<ViewMode>(VIEW_MODE, 'list') === 'tree' ? 'tree' : 'list',
 	};
 }
