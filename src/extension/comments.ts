@@ -5,7 +5,7 @@ import { DiffSide, excerpt, hunkSpans, LayerDiff, readLayerDiff } from '../core/
 import { Layer, LayerChange } from '../core/types';
 import { CONTENT_SCHEME, contentQuery, diffSides, layerSides, opensAsBlocks } from './content';
 import { ChangesModel, FileRef } from './model';
-import { ReviewCommentInput, ReviewCommentSink } from './varro';
+import { ReviewCommentInput, ReviewCommentSink } from './opencode';
 
 export const COMMENT_CONTROLLER_ID = 'flatReview.comments';
 
@@ -32,20 +32,20 @@ const keyOf = ({ ref, layer, side }: CommentTarget): TargetKey => ({ repo: ref.r
 /** A comment on the whole file is on the side the file still has: the old one for a deleted file. */
 const fileSide = (change: LayerChange): DiffSide => (change.status === 'deleted' ? 'old' : 'new');
 
-/** The only comment of a thread, with the input Varro received, so a changed text replaces it in the chat draft. */
+/** The only comment of a thread, with the input OpenCode received, so a changed text replaces it in the chat draft. */
 export class ReviewComment implements vscode.Comment {
 	body: string;
 	mode = vscode.CommentMode.Preview;
 	readonly author = { name: 'Review comment' };
 	readonly contextValue = 'flatReview.comment';
 	label: string | undefined;
-	/** The text of the last version Varro accepted; the chat draft holds it until Varro accepts another one. */
+	/** The text of the last version OpenCode accepted; the chat draft holds it until OpenCode accepts another one. */
 	accepted: string | undefined;
-	/** Varro calls for the comment run in order, so an older call never answers after a newer one. */
+	/** OpenCode calls for the comment run in order, so an older call never answers after a newer one. */
 	queue: Promise<void> = Promise.resolve();
 
 	constructor(
-		/** What Varro gets; `comment` is the saved text, which Cancel puts back in the editor. */
+		/** What OpenCode gets; `comment` is the saved text, which Cancel puts back in the editor. */
 		public input: ReviewCommentInput,
 		readonly thread: vscode.CommentThread,
 		/** The diff of the layer when the comment was made; another diff makes the comment outdated. */
@@ -62,8 +62,8 @@ export class ReviewComment implements vscode.Comment {
 }
 
 /**
- * Review comments on the lines of the diffs. Each comment goes to the Varro chat draft at once and is never sent from
- * here. A comment leaves the diff when Varro sends or drops it, when it is deleted, or when its diff changes.
+ * Review comments on the lines of the diffs. Each comment goes to the OpenCode chat draft at once and is never sent from
+ * here. A comment leaves the diff when OpenCode sends or drops it, when it is deleted, or when its diff changes.
  * Comments live only in this window, as the drafts of the original Flat Review did.
  */
 export class ReviewComments implements vscode.Disposable {
@@ -87,7 +87,7 @@ export class ReviewComments implements vscode.Disposable {
 			return (await vscode.window.showQuickPick(parts, { placeHolder: `Which part of ${path} does the comment belong to?` }))?.layer;
 		},
 		text: (path: string): Thenable<string | undefined> =>
-			vscode.window.showInputBox({ prompt: `Comment on ${path} for the agent`, placeHolder: 'The comment goes to the Varro chat draft; it is not sent.' }),
+			vscode.window.showInputBox({ prompt: `Comment on ${path} for the agent`, placeHolder: 'The comment goes to the OpenCode chat draft; it is not sent.' }),
 	};
 
 	constructor(
@@ -96,7 +96,7 @@ export class ReviewComments implements vscode.Disposable {
 		private readonly log: vscode.LogOutputChannel,
 	) {
 		this.controller = vscode.comments.createCommentController(COMMENT_CONTROLLER_ID, 'Flat Review');
-		this.controller.options = { prompt: 'Comment for the agent', placeHolder: 'The comment goes to the Varro chat draft; it is not sent.' };
+		this.controller.options = { prompt: 'Comment for the agent', placeHolder: 'The comment goes to the OpenCode chat draft; it is not sent.' };
 		this.controller.commentingRangeProvider = this.rangeProvider;
 		this.sinkSubscription = sink.onDidChange(({ ids }) => ids.forEach((id) => this.forget(id)));
 		this.modelSubscription = model.onDidChange(({ repoPaths }) => {
@@ -112,7 +112,7 @@ export class ReviewComments implements vscode.Disposable {
 		this.controller.commentingRangeProvider = this.rangeProvider;
 	}
 
-	/** Replaces where the comments go; the extension tests use a fake instead of Varro. */
+	/** Replaces where the comments go; the extension tests use a fake instead of OpenCode. */
 	useSink(sink: ReviewCommentSink): void {
 		this.sinkSubscription.dispose();
 		this.sink = sink;
@@ -125,7 +125,7 @@ export class ReviewComments implements vscode.Disposable {
 		return [...this.comments.values()];
 	}
 
-	/** Settles when the comments were checked after the latest refresh and every Varro call for them has finished. */
+	/** Settles when the comments were checked after the latest refresh and every OpenCode call for them has finished. */
 	async idle(): Promise<void> {
 		await this.updating;
 		await Promise.all(this.all().map((comment) => comment.queue));
@@ -182,7 +182,7 @@ export class ReviewComments implements vscode.Disposable {
 	 */
 	async commentOnFile(ref: FileRef): Promise<void> {
 		if (!this.sink.available()) {
-			void vscode.window.showWarningMessage('Flat Review: review comments go to the Varro chat; install Varro first.');
+			void vscode.window.showWarningMessage('Flat Review: review comments go to the OpenCode chat; install the OpenCode VS Code extension (kiakimov.opencode) first.');
 			return;
 		}
 		const { file } = ref;
@@ -280,7 +280,7 @@ export class ReviewComments implements vscode.Disposable {
 		this.show(comment);
 	}
 
-	/** Deletes the comment here and, once its pending Varro calls end, from the chat draft; a sent message keeps it. */
+	/** Deletes the comment here and, once its pending OpenCode calls end, from the chat draft; a sent message keeps it. */
 	delete(comment: ReviewComment): Promise<void> {
 		if (this.comments.get(comment.input.id) !== comment) {
 			return comment.queue;
@@ -309,7 +309,7 @@ export class ReviewComments implements vscode.Disposable {
 			let problem: string | undefined;
 			try {
 				const result = await this.sink.add([input]);
-				problem = result.accepted.includes(input.id) ? undefined : (result.rejected.find((item) => item.id === input.id)?.reason ?? 'Varro did not accept it.');
+				problem = result.accepted.includes(input.id) ? undefined : (result.rejected.find((item) => item.id === input.id)?.reason ?? 'OpenCode did not accept it.');
 			} catch (error) {
 				problem = messageOf(error);
 			}
@@ -317,7 +317,7 @@ export class ReviewComments implements vscode.Disposable {
 				comment.accepted = input.comment;
 			}
 			if (this.comments.get(input.id) !== comment) {
-				// Deleted while Varro was answering: the removal queued after this call takes the comment out again.
+				// Deleted while OpenCode was answering: the removal queued after this call takes the comment out again.
 				return;
 			}
 			const previous = comment.accepted !== undefined && comment.accepted !== input.comment;

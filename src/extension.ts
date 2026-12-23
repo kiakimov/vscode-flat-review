@@ -10,7 +10,7 @@ import { CONTENT_SCHEME, GitRevisionFileSystem } from './extension/content';
 import { ChangesModel, FileRef } from './extension/model';
 import { ReviewTab } from './extension/reviewTab';
 import { PARTIALLY_STAGED_VIEW, PartiallyStagedView, readSettings, SECTION, VIEW_MODE, ViewMode } from './extension/settings';
-import { VarroSink } from './extension/varro';
+import { OpenCodeSink } from './extension/opencode';
 
 const AUTO_REFRESH_DELAY_MS = 1_000;
 
@@ -61,9 +61,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	const reviewTab = new ReviewTab(model);
 	const view = vscode.window.createTreeView<ChangesNode>(CHANGES_VIEW_ID, { treeDataProvider: tree, manageCheckboxStateManually: true });
 	context.subscriptions.push(log, model, tree, content, reviewTab, view, vscode.workspace.registerFileSystemProvider(CONTENT_SCHEME, content, { isCaseSensitive: true, isReadonly: READ_ONLY_MESSAGE }));
-	const varro = new VarroSink();
-	const comments = new ReviewComments(model, varro, log);
-	context.subscriptions.push(varro, comments);
+	const opencode = new OpenCodeSink();
+	const comments = new ReviewComments(model, opencode, log);
+	context.subscriptions.push(opencode, comments);
 	const commitPanel = new CommitPanel(model, context.workspaceState, log, join(context.globalStorageUri.fsPath, 'opencode'));
 	context.subscriptions.push(commitPanel, vscode.window.registerWebviewViewProvider(COMMIT_VIEW_ID, commitPanel));
 

@@ -84,22 +84,22 @@ shared OpenCode service may still finish the answer it was writing, but Flat Rev
 
 ## Review comments
 
-Review comments go to the chat draft of [Varro](https://github.com/kiakimov/opencode-varro) (`koltyakov.varro`).
-Without Varro, the diffs offer no comments.
+Review comments go to the chat draft of the [OpenCode VS Code extension](https://github.com/kiakimov/vscode-opencode)
+(`kiakimov.opencode`). The OpenCode CLI alone is not enough: without the extension, the diffs offer no comments.
 
 1. In a diff, click `+` in the gutter of a changed hunk, or select lines and click `+`. Both sides of a diff take
    comments, also the working file in a regular editor while it has unstaged changes.
-2. Type the comment and click **Add to Chat**. Varro attaches it to its chat draft with the file, the diff, the side,
-   the line numbers and the quoted diff lines. Nothing is sent: finish the prompt and send it in Varro.
+2. Type the comment and click **Add to Chat**. OpenCode attaches it to its chat draft with the file, the diff, the side,
+   the line numbers and the quoted diff lines. Nothing is sent: finish the prompt and send it in OpenCode.
 3. To comment on the whole file, click **Comment on File** (`+`) in the editor toolbar of the review tab, or use
    **Comment on File** in the context menu of a file in the tree, and type the comment in the input box.
    For a partially staged file, pick the part first. This also works for a deleted or binary file.
 4. **Edit** and **Save** replace the comment in the chat draft. **Delete** removes it from the draft too.
    A sent or queued message keeps its comments.
 
-A comment leaves the diff when Varro sends it, when it is removed from the chat draft, or when the diff of its layer
+A comment leaves the diff when OpenCode sends it, when it is removed from the chat draft, or when the diff of its layer
 changes, for example after the file is saved with other edits or staged. A changed diff leaves the chat draft as it is.
-If Varro rejects an edited comment, the chat draft keeps its previous version, and the comment says so. Comments are kept only in the window: after a reload they are still in
+If OpenCode rejects an edited comment, the chat draft keeps its previous version, and the comment says so. Comments are kept only in the window: after a reload they are still in
 the chat draft but no longer in the diffs.
 
 ## Recommended settings

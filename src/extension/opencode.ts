@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 
-// The types below are copied from the Varro contract, src/shared/review-comments.ts in koltyakov.varro.
+// The types below are copied from the OpenCode contract, src/shared/review-comments.ts in kiakimov.opencode.
 
-/** One review comment that Flat Review attaches to the Varro composer. */
+/** One review comment that Flat Review attaches to the OpenCode composer. */
 export interface ReviewCommentInput {
 	/** Stable identifier assigned by Flat Review; unique within one VS Code window. */
 	id: string;
@@ -24,7 +24,7 @@ export interface ReviewCommentInput {
 	comment: string;
 }
 
-/** Result of `varro.chat.addReviewComments`. */
+/** Result of `opencode.chat.addReviewComments`. */
 export interface AddReviewCommentsResult {
 	accepted: string[];
 	rejected: Array<{ id: string; reason: string }>;
@@ -37,55 +37,55 @@ export interface ReviewCommentsChange {
 	state: 'sent' | 'removed';
 }
 
-/** Public API that Varro's `activate()` returns to other extensions; the event is a `vscode.Event`. */
-export interface VarroApi {
+/** Public API that OpenCode's `activate()` returns to other extensions; the event is a `vscode.Event`. */
+export interface OpenCodeApi {
 	readonly apiVersion: 1;
 	readonly onDidChangeReviewComments: vscode.Event<ReviewCommentsChange>;
 }
 
-export const VARRO_EXTENSION_ID = 'koltyakov.varro';
+export const OPENCODE_EXTENSION_ID = 'kiakimov.opencode';
 
-/** Where review comments go: the Varro chat draft. Tests replace it with a fake. */
+/** Where review comments go: the OpenCode chat draft. Tests replace it with a fake. */
 export interface ReviewCommentSink {
-	/** Whether comments can be made at all; without Varro the diff offers no comments. */
+	/** Whether comments can be made at all; without OpenCode the diff offers no comments. */
 	available(): boolean;
 	add(items: ReviewCommentInput[]): Promise<AddReviewCommentsResult>;
 	remove(ids: string[]): Promise<void>;
 	readonly onDidChange: vscode.Event<ReviewCommentsChange>;
 }
 
-/** Sends review comments to Varro through its commands and reports what Varro did with them. */
-export class VarroSink implements ReviewCommentSink, vscode.Disposable {
+/** Sends review comments to OpenCode through its commands and reports what OpenCode did with them. */
+export class OpenCodeSink implements ReviewCommentSink, vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<ReviewCommentsChange>();
 	readonly onDidChange = this.changed.event;
 	private subscription: vscode.Disposable | undefined;
 
 	available(): boolean {
-		return vscode.extensions.getExtension(VARRO_EXTENSION_ID) !== undefined;
+		return vscode.extensions.getExtension(OPENCODE_EXTENSION_ID) !== undefined;
 	}
 
 	async add(items: ReviewCommentInput[]): Promise<AddReviewCommentsResult> {
 		await this.connect();
-		return vscode.commands.executeCommand<AddReviewCommentsResult>('varro.chat.addReviewComments', items);
+		return vscode.commands.executeCommand<AddReviewCommentsResult>('opencode.chat.addReviewComments', items);
 	}
 
 	async remove(ids: string[]): Promise<void> {
 		await this.connect();
-		await vscode.commands.executeCommand('varro.chat.removeReviewComments', ids);
+		await vscode.commands.executeCommand('opencode.chat.removeReviewComments', ids);
 	}
 
-	/** Activates Varro and listens to its events once; Varro reports only comments added after it activated. */
+	/** Activates OpenCode and listens to its events once; OpenCode reports only comments added after it activated. */
 	private async connect(): Promise<void> {
 		if (this.subscription) {
 			return;
 		}
-		const extension = vscode.extensions.getExtension<VarroApi>(VARRO_EXTENSION_ID);
+		const extension = vscode.extensions.getExtension<OpenCodeApi>(OPENCODE_EXTENSION_ID);
 		if (!extension) {
-			throw new Error('Varro is not installed; review comments go to its chat.');
+			throw new Error('OpenCode is not installed; review comments go to its chat.');
 		}
 		const api = await extension.activate();
 		if (api?.apiVersion !== 1) {
-			throw new Error('This Varro version does not support review comments.');
+			throw new Error('This OpenCode version does not support review comments.');
 		}
 		this.subscription ??= api.onDidChangeReviewComments((change) => this.changed.fire(change));
 	}
