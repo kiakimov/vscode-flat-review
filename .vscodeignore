@@ -16,3 +16,4 @@ esbuild.js
 *.local.md
 .github/**
 .code-review-graph/**
+media/icon.svg

@@ -4,6 +4,7 @@
   "description": "Review uncommitted changes across every repository and submodule in a folder with native VS Code diffs and staging, and commit them with one message",
   "version": "1.0.0",
   "publisher": "kiakimov",
+  "icon": "media/icon.png",
   "license": "MIT",
   "private": true,
   "repository": {
