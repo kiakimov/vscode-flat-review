@@ -60,6 +60,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	const content = new GitRevisionFileSystem();
 	const reviewTab = new ReviewTab(model);
 	const view = vscode.window.createTreeView<ChangesNode>(CHANGES_VIEW_ID, { treeDataProvider: tree, manageCheckboxStateManually: true });
+	tree.watchExpansion(view);
 	context.subscriptions.push(log, model, tree, content, reviewTab, view, vscode.workspace.registerFileSystemProvider(CONTENT_SCHEME, content, { isCaseSensitive: true, isReadonly: READ_ONLY_MESSAGE }));
 	const opencode = new OpenCodeSink();
 	const comments = new ReviewComments(model, opencode, log);
@@ -205,6 +206,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlatRe
 	register('flatReview.showUnstagedPart', withTarget(() => showPart('unstaged')));
 	register('flatReview.viewAsTree', () => saveSetting(VIEW_MODE, 'tree' satisfies ViewMode));
 	register('flatReview.viewAsList', () => saveSetting(VIEW_MODE, 'list' satisfies ViewMode));
+	register('flatReview.collapseAll', () => tree.setAllExpanded(false));
+	register('flatReview.expandAll', () => tree.setAllExpanded(true));
 	register('flatReview.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`));
 	register('flatReview.showCommit', () => commitPanel.show());
 	register('flatReview.hideCommit', () => commitPanel.hide());

@@ -30,6 +30,9 @@ export type ChangesNode = RepoNode | FolderNode | FileNode;
 /** The context key that picks the view mode button in the view title. */
 const VIEW_MODE_CONTEXT = 'flatReview.viewMode';
 
+/** The context key that picks Collapse All or Expand All in the view title: true while any row is shown expanded. */
+const ANY_EXPANDED_CONTEXT = 'flatReview.anyExpanded';
+
 const STATUS_LETTERS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' } as const;
 
 /** Whether the file has a working copy to open: it is not deleted from the working tree and not a submodule folder. */
@@ -141,6 +144,10 @@ function fileTooltip(file: ChangedFile): vscode.MarkdownString {
 	return new vscode.MarkdownString(lines.join('\n\n'));
 }
 
+function collapsibleState(expanded: boolean): vscode.TreeItemCollapsibleState {
+	return expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed;
+}
+
 function repoDescription(changes: RepoChanges): string {
 	const tracking = `${changes.ahead ? ` ↑${changes.ahead}` : ''}${changes.behind ? ` ↓${changes.behind}` : ''}`;
 	if (changes.error) {
@@ -167,11 +174,24 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 	private readonly subscriptions: vscode.Disposable[];
 	private mode = readSettings().viewMode;
 	private compact = compactFolders();
+	/** Repository rows that the user expanded or collapsed after the last Expand All or Collapse All, by repository path. */
+	private readonly repoExpanded = new Map<string, boolean>();
+	/** Whether a row that the user did not expand or collapse after the last Expand All or Collapse All is expanded. */
+	private expandByDefault = true;
+	/**
+	 * Is part of the repository and folder row ids and changes with each Expand All and Collapse All. VS Code keeps the
+	 * state of a row it knows, so only rows with new ids take the new state.
+	 */
+	private generation = 0;
 
 	constructor(private readonly model: ChangesModel) {
 		void this.updateContext();
+		void this.updateExpandedContext();
 		this.subscriptions = [
-			model.onDidChange(() => this.changed.fire()),
+			model.onDidChange(() => {
+				void this.updateExpandedContext();
+				this.changed.fire();
+			}),
 			// Only the layout changes, so the rows are built again without reading the repositories.
 			vscode.workspace.onDidChangeConfiguration((event) => {
 				if (event.affectsConfiguration(`${SECTION}.${VIEW_MODE}`) || event.affectsConfiguration('explorer.compactFolders')) {
@@ -186,6 +206,44 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 
 	private updateContext(): Thenable<unknown> {
 		return vscode.commands.executeCommand('setContext', VIEW_MODE_CONTEXT, this.mode);
+	}
+
+	/** Follows the rows that the user expands and collapses in the view. */
+	watchExpansion(view: vscode.TreeView<ChangesNode>): void {
+		this.subscriptions.push(
+			view.onDidExpandElement((event) => this.rowToggled(event.element, true)),
+			view.onDidCollapseElement((event) => this.rowToggled(event.element, false)),
+		);
+	}
+
+	/** A folder row is shown only inside an expanded repository row, so only the repository rows decide the button. */
+	private rowToggled(node: ChangesNode, expanded: boolean): void {
+		if (node instanceof RepoNode) {
+			this.repoExpanded.set(node.changes.repo.path, expanded);
+			void this.updateExpandedContext();
+		}
+	}
+
+	private isRepoExpanded(repoPath: string): boolean {
+		return this.repoExpanded.get(repoPath) ?? this.expandByDefault;
+	}
+
+	/** Whether any listed row is shown expanded; Collapse All is offered then, and Expand All only when none is. */
+	get anyExpanded(): boolean {
+		return this.model.changes.some((changes) => this.isRepoExpanded(changes.repo.path));
+	}
+
+	private updateExpandedContext(): Thenable<unknown> {
+		return vscode.commands.executeCommand('setContext', ANY_EXPANDED_CONTEXT, this.anyExpanded);
+	}
+
+	/** Expands or collapses every repository and folder row. */
+	setAllExpanded(expanded: boolean): void {
+		this.repoExpanded.clear();
+		this.expandByDefault = expanded;
+		this.generation++;
+		void this.updateExpandedContext();
+		this.changed.fire();
 	}
 
 	getChildren(node?: ChangesNode): ChangesNode[] {
@@ -211,8 +269,8 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 
 	getTreeItem(node: ChangesNode): vscode.TreeItem {
 		if (node instanceof FolderNode) {
-			const item = new vscode.TreeItem(node.folder.name, vscode.TreeItemCollapsibleState.Expanded);
-			item.id = `folder:${JSON.stringify([node.repo.repo.path, node.folder.path])}`;
+			const item = new vscode.TreeItem(node.folder.name, collapsibleState(this.expandByDefault));
+			item.id = `folder:${JSON.stringify([this.generation, node.repo.repo.path, node.folder.path])}`;
 			item.resourceUri = vscode.Uri.file(join(node.repo.repo.path, node.folder.path));
 			item.iconPath = vscode.ThemeIcon.Folder;
 			item.tooltip = node.folder.path;
@@ -220,8 +278,9 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangesNode>
 			return item;
 		}
 		if (node instanceof RepoNode) {
-			const item = new vscode.TreeItem(node.changes.repo.name, vscode.TreeItemCollapsibleState.Expanded);
-			item.id = `repo:${node.changes.repo.path}`;
+			// A repository row that leaves the list and comes back is new to VS Code; it gets the state it had before.
+			const item = new vscode.TreeItem(node.changes.repo.name, collapsibleState(this.isRepoExpanded(node.changes.repo.path)));
+			item.id = `repo:${JSON.stringify([this.generation, node.changes.repo.path])}`;
 			item.description = repoDescription(node.changes);
 			item.tooltip = repoTooltip(node.changes);
 			item.iconPath = new vscode.ThemeIcon(node.changes.error ? 'warning' : node.changes.repo.parent ? 'file-submodule' : 'repo');

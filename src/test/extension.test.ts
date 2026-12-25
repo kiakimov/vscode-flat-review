@@ -170,6 +170,59 @@ suite('extension', function () {
 		}
 	});
 
+	test('collapses and expands every repository and folder from the view title', async () => {
+		const { Collapsed, Expanded } = vscode.TreeItemCollapsibleState;
+		const stateOf = (node: object) => api.tree.getTreeItem(node as never).collapsibleState;
+		const repoStates = () => (api.tree.getChildren() as TestNode[]).map(stateOf);
+		const folderStates = () => rowsOf('superproject').filter((node) => node.folder).map(stateOf);
+		try {
+			await vscode.commands.executeCommand('flatReview.viewAsTree');
+			await waitFor(() => folderNames(rowsOf('superproject')).length > 0, 'the tree mode');
+			assert.strictEqual(api.tree.anyExpanded, true);
+			assert.ok(repoStates().every((state) => state === Expanded));
+
+			await vscode.commands.executeCommand('flatReview.collapseAll');
+			assert.strictEqual(api.tree.anyExpanded, false);
+			assert.ok(repoStates().every((state) => state === Collapsed));
+			assert.ok(folderStates().every((state) => state === Collapsed));
+
+			await vscode.commands.executeCommand('flatReview.expandAll');
+			assert.strictEqual(api.tree.anyExpanded, true);
+			assert.ok(repoStates().every((state) => state === Expanded));
+			assert.ok(folderStates().every((state) => state === Expanded));
+		} finally {
+			await vscode.commands.executeCommand('flatReview.expandAll');
+			await resetViewMode();
+		}
+	});
+
+	test('offers Expand All only while every repository the user toggled is collapsed', async () => {
+		const expanded = new vscode.EventEmitter<vscode.TreeViewExpansionEvent<unknown>>();
+		const collapsed = new vscode.EventEmitter<vscode.TreeViewExpansionEvent<unknown>>();
+		// A test cannot click a tree row, so a stand-in view sends the events that the clicks send.
+		api.tree.watchExpansion({ onDidExpandElement: expanded.event, onDidCollapseElement: collapsed.event } as never);
+		const repoRow = (name: string) => (api.tree.getChildren() as TestNode[]).find((node) => node.changes?.repo.name === name);
+		const stateOf = (name: string) => api.tree.getTreeItem(repoRow(name) as never).collapsibleState;
+		try {
+			assert.ok(repoNames(api).length >= 2, repoNames(api).join(', '));
+			await vscode.commands.executeCommand('flatReview.collapseAll');
+			assert.strictEqual(api.tree.anyExpanded, false);
+
+			expanded.fire({ element: repoRow('libs/library') });
+			assert.strictEqual(api.tree.anyExpanded, true);
+			await api.model.refresh();
+			assert.strictEqual(stateOf('libs/library'), vscode.TreeItemCollapsibleState.Expanded);
+			assert.strictEqual(stateOf('superproject'), vscode.TreeItemCollapsibleState.Collapsed);
+
+			collapsed.fire({ element: repoRow('libs/library') });
+			assert.strictEqual(api.tree.anyExpanded, false);
+		} finally {
+			expanded.dispose();
+			collapsed.dispose();
+			await vscode.commands.executeCommand('flatReview.expandAll');
+		}
+	});
+
 	test('gives different ids to files whose repository and path differ only around a colon', () => {
 		const row = (repoPath: string, path: string) => ({
 			ref: { repo: { repo: { path: repoPath } }, file: { path, unstaged: { status: 'modified', binary: false, additions: 1, deletions: 0 }, untracked: false, conflicted: false, submodule: false } },

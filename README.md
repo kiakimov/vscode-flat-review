@@ -16,6 +16,9 @@ folder are joined into one row when `explorer.compactFolders` is on, as in the E
 status and line counts first and then its folder; a folder path longer than three folders is shortened in the middle,
 for example `src/…/billing/service`. The tooltip shows the whole path.
 
+The view title shows **Collapse All** (`$(collapse-all)`) while any repository is expanded. It collapses every
+repository and folder. When every repository is collapsed, the button changes to **Expand All** (`$(expand-all)`).
+
 Flat Review lists every change that Git reports. Untracked files that Git ignores are not listed. To keep generated
 files out of the list, ignore them in `.gitignore` or `.git/info/exclude`. A tracked file that matches an ignore
 pattern is still listed when it changes, as in `git status`.

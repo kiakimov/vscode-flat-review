@@ -2,7 +2,7 @@
   "name": "flat-review",
   "displayName": "Flat Review",
   "description": "Review uncommitted changes across every repository and submodule in a folder with native VS Code diffs and staging, and commit them with one message",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "kiakimov",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -90,6 +90,18 @@
         "title": "View as List",
         "category": "Flat Review",
         "icon": "$(list-flat)"
+      },
+      {
+        "command": "flatReview.collapseAll",
+        "title": "Collapse All",
+        "category": "Flat Review",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "flatReview.expandAll",
+        "title": "Expand All",
+        "category": "Flat Review",
+        "icon": "$(expand-all)"
       },
       {
         "command": "flatReview.openReview",
@@ -237,6 +249,16 @@
           "group": "navigation@2"
         },
         {
+          "command": "flatReview.collapseAll",
+          "when": "view == flatReview.changes && flatReview.anyExpanded",
+          "group": "navigation@3"
+        },
+        {
+          "command": "flatReview.expandAll",
+          "when": "view == flatReview.changes && !flatReview.anyExpanded",
+          "group": "navigation@3"
+        },
+        {
           "command": "flatReview.hideCommit",
           "when": "view == flatReview.commit",
           "group": "navigation@0"
@@ -353,6 +375,14 @@
         },
         {
           "command": "flatReview.viewAsList",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.collapseAll",
+          "when": "false"
+        },
+        {
+          "command": "flatReview.expandAll",
           "when": "false"
         },
         {
